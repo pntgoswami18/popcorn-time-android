@@ -25,6 +25,8 @@ fun SourceSettingsScreen(
 
     var jackettUrlInput by remember(state.jackettUrl) { mutableStateOf(state.jackettUrl) }
     var jackettApiKeyInput by remember(state.jackettApiKey) { mutableStateOf(state.jackettApiKey) }
+    var movieServersInput by remember(state.movieServers) { mutableStateOf(state.movieServers) }
+    var showServersInput by remember(state.showServers) { mutableStateOf(state.showServers) }
 
     Scaffold(
         topBar = {
@@ -93,6 +95,70 @@ fun SourceSettingsScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(start = 8.dp),
                         )
+                    }
+                }
+            }
+
+            // ── Mirror servers (advanced) ─────────────────────────────────────
+            // The Popcorn Time / EZTV default sources talk to the Butter (popcorn-ru)
+            // API mirrors. Those domains rotate and die every few months; when
+            // browsing stops loading, paste fresh mirror URLs here (comma-separated)
+            // instead of waiting for an app update. Leave blank to use the built-ins.
+            if (state.movieSource == TorrentSource.YTS || state.showSource == TorrentSource.EZTV) {
+                HorizontalDivider()
+                Text("Mirror servers (advanced)", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Popcorn Time mirror domains change often. If movies or shows stop " +
+                        "loading, enter fresh mirror URLs (comma-separated). Blank = use defaults.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                if (state.movieSource == TorrentSource.YTS) {
+                    OutlinedTextField(
+                        value = movieServersInput,
+                        onValueChange = { movieServersInput = it },
+                        label = { Text("Movie mirrors") },
+                        placeholder = { Text(state.defaultMovieServers) },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { viewModel.saveMovieServers(movieServersInput) },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Save") }
+                        OutlinedButton(
+                            onClick = {
+                                movieServersInput = ""
+                                viewModel.saveMovieServers("")
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Reset") }
+                    }
+                }
+
+                if (state.showSource == TorrentSource.EZTV) {
+                    OutlinedTextField(
+                        value = showServersInput,
+                        onValueChange = { showServersInput = it },
+                        label = { Text("Show / anime mirrors") },
+                        placeholder = { Text(state.defaultShowServers) },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { viewModel.saveShowServers(showServersInput) },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Save") }
+                        OutlinedButton(
+                            onClick = {
+                                showServersInput = ""
+                                viewModel.saveShowServers("")
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Reset") }
                     }
                 }
             }
