@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Show detail -->
+    <string name="show_detail_up_next">Up next · Season %1$d</string>
+    <string name="show_detail_last_watched">Last watched · Season %1$d</string>
+</resources>
