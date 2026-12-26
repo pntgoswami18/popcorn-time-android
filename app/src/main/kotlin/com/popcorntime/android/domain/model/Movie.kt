@@ -18,7 +18,14 @@ data class Movie(
     val torrents: Map<String, Torrent>,  // quality -> torrent
     val isWatched: Boolean = false,
     val isBookmarked: Boolean = false,
-)
+) {
+    /** A bare search result: no rating, year, certification or detail page. */
+    val isFromJackett: Boolean get() = imdbId.startsWith(JACKETT_ID_PREFIX)
+
+    companion object {
+        const val JACKETT_ID_PREFIX = "jackett:"
+    }
+}
 
 data class Torrent(
     val url: String,

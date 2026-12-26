@@ -1,8 +1,14 @@
 package com.popcorntime.android.data.api
 
+import io.ktor.client.plugins.ResponseException
+import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
+import java.io.IOException
 
 /**
  * Mirror-failover helper for the Butter / popcorn-ru API — mirrors
@@ -27,6 +33,11 @@ class ServerRotation(servers: List<String>) {
      *
      * A [kotlinx.serialization.SerializationException] is rethrown without
      * rotating: bad JSON is a schema problem, not a server outage.
+     * Cancelling the caller is not a server failure either, but a timeout inside
+     * [block] is.
+     *
+     * When every server fails, a 404 is reported in preference to other errors, so the
+     * outcome does not depend on the queue order.
      */
     suspend fun <T> withRotation(block: suspend (base: String) -> T): T {
         val order = serverMutex.withLock { serverQueue.toList() }
@@ -41,6 +52,7 @@ class ServerRotation(servers: List<String>) {
                 }
                 return result
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 if (e is kotlinx.serialization.SerializationException) throw e
                 Timber.w(e, "Server $base failed, rotating")
                 errors += e
@@ -51,6 +63,14 @@ class ServerRotation(servers: List<String>) {
                 }
             }
         }
-        throw errors.lastOrNull() ?: IllegalStateException("No servers configured")
+        val error = errors.firstOrNull { it.isNotFound() }
+            ?: errors.lastOrNull()
+            ?: IllegalStateException("No servers configured")
+        // Callers would take a timeout's CancellationException for their own cancellation.
+        throw if (error is CancellationException) IOException(error.message, error) else error
     }
 }
+
+/** Mirrors answer 404 for a page past the end of the catalogue. */
+internal fun Throwable.isNotFound(): Boolean =
+    this is ResponseException && response.status == HttpStatusCode.NotFound

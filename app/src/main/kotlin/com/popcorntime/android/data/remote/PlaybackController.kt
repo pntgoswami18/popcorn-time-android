@@ -20,6 +20,14 @@ class PlaybackController @Inject constructor() {
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
+    private val _isPaused = MutableStateFlow(false)
+    /** Paused on purpose. Unlike !isPlaying, this is false while the player waits for data. */
+    val isPaused: StateFlow<Boolean> = _isPaused.asStateFlow()
+
+    fun setPaused(paused: Boolean) {
+        _isPaused.value = paused
+    }
+
     fun updatePosition(positionMs: Long, durationMs: Long, isPlaying: Boolean) {
         _playerPositionMs.value = positionMs
         _playerDurationMs.value = durationMs

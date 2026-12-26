@@ -6,7 +6,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -23,7 +25,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -32,11 +36,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.popcorntime.android.R
 import com.popcorntime.android.domain.model.Episode
+import com.popcorntime.android.domain.model.EpisodeJump
 import com.popcorntime.android.domain.model.Season
 import com.popcorntime.android.domain.model.Show
 import com.popcorntime.android.ui.settings.formatDownloadStatsLabel
 import java.text.SimpleDateFormat
 import java.util.*
+
+/** Lazy items above the first episode row: hero, meta, season tabs. */
+private const val ITEMS_BEFORE_EPISODES = 3
+
+/** Space left above the episode jumped to, so the previous row (or the season tabs) shows. */
+private val JUMP_TOP_SPACE = 72.dp
 
 // ── Screen entry point ────────────────────────────────────────────────────────
 
@@ -119,8 +130,12 @@ fun ShowDetailScreen(
                 isEpisodesLoading = state.isEpisodesLoading,
                 episodesError = state.episodesError,
                 watchedEpisodeKeys = state.watchedEpisodeKeys,
+                episodeJump = state.episodeJump,
+                scrollToJump = state.scrollToJump,
                 episodeDownloads = state.episodeDownloads,
                 modifier = Modifier.padding(padding),
+                onJumpScrolled = viewModel::consumeJumpScroll,
+                onEpisodeOpen = viewModel::cancelJump,
                 onSeasonSelect = viewModel::selectSeason,
                 onEpisodePlay = onEpisodePlay,
                 onMarkAllWatched = viewModel::markAllWatched,
@@ -146,8 +161,12 @@ private fun ShowDetailContent(
     isEpisodesLoading: Boolean = false,
     episodesError: String? = null,
     watchedEpisodeKeys: Set<String> = emptySet(),
+    episodeJump: EpisodeJump? = null,
+    scrollToJump: Boolean = false,
     episodeDownloads: Map<String, EpisodeDownloadState> = emptyMap(),
     modifier: Modifier = Modifier,
+    onJumpScrolled: () -> Unit = {},
+    onEpisodeOpen: () -> Unit = {},
     onSeasonSelect: (Int) -> Unit,
     onEpisodePlay: (String, Int, Int, String) -> Unit,
     onMarkAllWatched: () -> Unit = {},
@@ -188,7 +207,28 @@ private fun ShowDetailContent(
         )
     }
 
-    LazyColumn(modifier = modifier) {
+    val listState = rememberLazyListState()
+    val jumpTopSpacePx = with(LocalDensity.current) { JUMP_TOP_SPACE.roundToPx() }
+    // Where the list rests if the user hasn't scrolled since the load (or retry) started.
+    var restPosition by remember { mutableStateOf(0 to 0) }
+
+    LaunchedEffect(scrollToJump) {
+        if (!scrollToJump) return@LaunchedEffect
+        // finally: a drag cancels the scroll, and the request must not fire again later.
+        try {
+            val row = seasons.find { it.number == episodeJump?.season }
+                ?.episodes?.indexOfFirst { it.episode == episodeJump?.episode } ?: -1
+            val position = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+            if (row >= 0 && position == restPosition) {
+                listState.scrollToItem(ITEMS_BEFORE_EPISODES + row, -jumpTopSpacePx)
+            }
+        } finally {
+            onJumpScrolled()
+        }
+    }
+
+    // Items above the episode rows are counted by ITEMS_BEFORE_EPISODES.
+    LazyColumn(modifier = modifier, state = listState) {
 
         // ── Hero backdrop ─────────────────────────────────────────────────────
         item {
@@ -323,7 +363,11 @@ private fun ShowDetailContent(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error)
                         }
-                        TextButton(onClick = onRetryEpisodes) { Text("Retry") }
+                        TextButton(onClick = {
+                            restPosition = listState.firstVisibleItemIndex to
+                                listState.firstVisibleItemScrollOffset
+                            onRetryEpisodes()
+                        }) { Text("Retry") }
                     }
                 }
                 seasons.isEmpty() -> {
@@ -335,13 +379,15 @@ private fun ShowDetailContent(
                     )
                 }
                 else -> {
-                    Row(
-                        modifier = Modifier
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp),
+                    // Start at the chip before the selected one, which may be far to the right.
+                    val selectedIndex = seasons.indexOfFirst { it.number == selectedSeason }
+                    LazyRow(
+                        state = rememberLazyListState(
+                            initialFirstVisibleItemIndex = (selectedIndex - 1).coerceAtLeast(0)),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        seasons.forEach { season ->
+                        items(seasons, key = { it.number }) { season ->
                             FilterChip(
                                 selected = selectedSeason == season.number,
                                 onClick = { onSeasonSelect(season.number) },
@@ -371,12 +417,19 @@ private fun ShowDetailContent(
             val currentSeason = seasons.find { it.number == selectedSeason }
             items(currentSeason?.episodes ?: emptyList(), key = { it.tvdbId }) { episode ->
                 val epKey = "${show.imdbId}_s${episode.season}e${episode.episode}"
+                val isJumpTarget = episodeJump != null &&
+                    episodeJump.season == episode.season &&
+                    episodeJump.episode == episode.episode
                 EpisodeRow(
                     episode = episode,
                     isWatched = epKey in watchedEpisodeKeys,
+                    marker = if (isJumpTarget) episodeJump else null,
                     downloadState = episodeDownloads[epKey] ?: EpisodeDownloadState.NotDownloaded,
                     onToggleWatched = { onToggleEpisodeWatched(episode) },
-                    onRowClick = { sheetEpisode = episode },
+                    onRowClick = {
+                        onEpisodeOpen()
+                        sheetEpisode = episode
+                    },
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
             }
@@ -593,6 +646,8 @@ private fun SheetActionRow(
 private fun EpisodeRow(
     episode: Episode,
     isWatched: Boolean,
+    /** Set on the row where the viewer is: up next, or last watched when caught up. */
+    marker: EpisodeJump?,
     downloadState: EpisodeDownloadState,
     onToggleWatched: () -> Unit,
     onRowClick: () -> Unit,
@@ -602,6 +657,9 @@ private fun EpisodeRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(
+                if (marker != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                else Color.Transparent)
             .clickable(onClick = onRowClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -636,6 +694,17 @@ private fun EpisodeRow(
 
         // Text info
         Column(modifier = Modifier.weight(1f)) {
+            if (marker != null) {
+                Text(
+                    text = stringResource(
+                        if (marker.isUpNext) R.string.show_detail_up_next
+                        else R.string.show_detail_last_watched,
+                        marker.season,
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
             Text(
                 text = "E${episode.episode} · ${episode.title}",
                 style = MaterialTheme.typography.bodyMedium,

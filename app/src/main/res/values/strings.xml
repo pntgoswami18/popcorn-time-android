@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Torrent service -->
+    <string name="torrent_channel_name">Streams and downloads</string>
+    <string name="torrent_channel_description">Progress of the active stream or download</string>
+    <string name="torrent_notification_downloading">Downloading</string>
+    <string name="torrent_notification_buffering">Buffering</string>
+    <string name="torrent_notification_streaming">Streaming</string>
+    <string name="torrent_notification_stopping">Stopping…</string>
+    <!-- 1: phase, e.g. "Downloading"; 2: percent; 3: size per second, e.g. "1.2 MB" -->
+    <string name="torrent_notification_progress">%1$s · %2$d%% · %3$s/s</string>
+    <string name="torrent_notification_action_stop">Stop</string>
+    <string name="torrent_stream_stopped">Stream stopped from the notification</string>
+    <!-- 1: title of the download that was stopped -->
+    <string name="torrent_download_replaced">Download of \"%1$s\" was stopped to play this video</string>
+    <!-- 1: title; 2: reason from the torrent library, e.g. "No space left on device" -->
+    <string name="torrent_download_failed">Download of \"%1$s\" failed: %2$s</string>
+    <!-- Player -->
+    <string name="player_cast_local_unsupported">Casting downloaded or local files isn\'t supported yet</string>
+    <!-- Show detail -->
+    <string name="show_detail_up_next">Up next · Season %1$d</string>
+    <string name="show_detail_last_watched">Last watched · Season %1$d</string>
+    <string name="subtitle_auto_select">Auto-select subtitles</string>
+    <string name="subtitle_auto_select_summary">Load the best match in your preferred language when a video starts. Each one counts towards your daily OpenSubtitles download limit.</string>
+    <string name="subtitle_language_order">Order of preference: %1$s</string>
+    <string name="subtitle_load_failed">Could not load the subtitle. You may have reached your daily OpenSubtitles limit.</string>
+    <string name="subtitle_style_title">Subtitle appearance</string>
+    <string name="subtitle_style_preview">This is how subtitles will look</string>
+    <string name="subtitle_style_size">Size: %1$d%%</string>
+    <string name="subtitle_style_size_system">Size: device default</string>
+    <string name="subtitle_style_size_decrease">Smaller subtitles</string>
+    <string name="subtitle_style_size_increase">Larger subtitles</string>
+    <string name="subtitle_style_system">Using your device\'s caption settings until you change something here.</string>
+    <string name="subtitle_style_font">Font</string>
+    <string name="subtitle_style_bold">Bold</string>
+    <string name="subtitle_style_edge">Edge</string>
+    <string name="subtitle_style_color">Text color</string>
+    <string name="subtitle_style_background">Background</string>
+    <string name="subtitle_font_default">Default</string>
+    <string name="subtitle_font_sans_serif">Sans serif</string>
+    <string name="subtitle_font_serif">Serif</string>
+    <string name="subtitle_font_monospace">Monospace</string>
+    <string name="subtitle_font_condensed">Condensed</string>
+    <string name="subtitle_font_casual">Casual</string>
+    <string name="subtitle_edge_none">None</string>
+    <string name="subtitle_edge_outline">Outline</string>
+    <string name="subtitle_edge_drop_shadow">Drop shadow</string>
+    <string name="subtitle_edge_raised">Raised</string>
+    <string name="subtitle_edge_depressed">Depressed</string>
+    <string name="subtitle_color_white">White</string>
+    <string name="subtitle_color_yellow">Yellow</string>
+    <string name="subtitle_color_cyan">Cyan</string>
+    <string name="subtitle_color_green">Green</string>
+    <string name="subtitle_background_none">None</string>
+    <string name="subtitle_background_translucent">Translucent</string>
+    <string name="subtitle_background_solid">Solid</string>
+    <!-- Browse grids -->
+    <string name="browse_retry">Retry</string>
+    <string name="browse_load_failed">Failed to load</string>
+    <string name="browse_load_more_failed">Couldn\'t load more titles.</string>
+    <string name="browse_no_matches">No titles match your filters and browsing settings.</string>
+    <string name="browse_no_matches_yet">Nothing found yet that matches your filters and browsing settings.</string>
+    <string name="browse_no_more_matches_yet">The last few pages had nothing that matches your filters and browsing settings.</string>
+    <string name="browse_keep_looking">Keep looking</string>
+
+    <!-- Browse filters -->
+    <string name="browse_sort_ascending">Ascending order, tap to reverse</string>
+    <string name="browse_sort_descending">Descending order, tap to reverse</string>
+    <string name="browse_min_rating_any">Any rating</string>
+    <string name="browse_min_rating_value">★ %1$d+</string>
+    <string name="browse_show_sort_trending">Trending</string>
+    <string name="browse_show_sort_popularity">Popularity</string>
+    <string name="browse_show_sort_updated">Updated</string>
+    <string name="browse_show_sort_rating">Rating</string>
+    <string name="browse_show_sort_year">Year</string>
+    <string name="browse_show_sort_name">Name</string>
+
+    <!-- Browsing settings -->
+    <string name="browse_settings_title">Browsing</string>
+    <string name="browse_settings_back">Back</string>
+    <string name="browse_watched_movies_title">Watched movies</string>
+    <string name="browse_watched_shows_title">Watched series and anime</string>
+    <string name="browse_watched_shows_summary">Applies when you mark the whole title as watched, not single episodes.</string>
+    <string name="browse_watched_show">Show normally</string>
+    <string name="browse_watched_fade">Fade</string>
+    <string name="browse_watched_hide">Hide</string>
+    <string name="browse_max_rating_title">Highest movie age rating</string>
+    <string name="browse_max_rating_summary">With a limit set, movies without a known US rating are hidden too. The limit covers the movie browser only: series and anime have no age rating data and are always shown.</string>
+    <string name="browse_max_rating_none">No limit</string>
+    <string name="browse_episode_jump_title">Open a series at</string>
+    <string name="browse_episode_jump_next">The episode after the last one you watched</string>
+    <string name="browse_episode_jump_first_unwatched">The first episode you haven\'t watched</string>
+</resources>

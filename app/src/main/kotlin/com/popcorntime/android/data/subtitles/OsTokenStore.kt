@@ -2,6 +2,7 @@ package com.popcorntime.android.data.subtitles
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -19,6 +20,7 @@ class OsTokenStore constructor(
     private val usernameKey = stringPreferencesKey("os_username")
     private val baseUrlKey = stringPreferencesKey("os_base_url")
     private val preferredLanguagesKey = stringPreferencesKey("os_preferred_languages")
+    private val autoSelectKey = booleanPreferencesKey("os_auto_select")
     private val allowedDownloadsKey = intPreferencesKey("os_allowed_downloads")
     private val customApiKeyKey = stringPreferencesKey("os_custom_api_key")
 
@@ -61,6 +63,14 @@ class OsTokenStore constructor(
         dataStore.edit { prefs ->
             prefs[preferredLanguagesKey] = languages.joinToString(",")
         }
+    }
+
+    /** Off by default: every automatic download uses up the user's daily OpenSubtitles quota. */
+    suspend fun isAutoSelectEnabled(): Boolean =
+        dataStore.data.first()[autoSelectKey] ?: false
+
+    suspend fun saveAutoSelectEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[autoSelectKey] = enabled }
     }
 
     suspend fun saveAllowedDownloads(count: Int) {

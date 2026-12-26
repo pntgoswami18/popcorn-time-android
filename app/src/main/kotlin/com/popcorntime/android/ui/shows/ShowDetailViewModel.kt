@@ -3,14 +3,19 @@ package com.popcorntime.android.ui.shows
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.popcorntime.android.data.preferences.BrowserPrefsStore
 import com.popcorntime.android.data.torrent.DownloadManager
 import com.popcorntime.android.data.torrent.DownloadStats
 import com.popcorntime.android.domain.model.ContentType
 import com.popcorntime.android.domain.model.Episode
+import com.popcorntime.android.domain.model.EpisodeJump
+import com.popcorntime.android.domain.model.EpisodeJumpMode
 import com.popcorntime.android.domain.model.LibraryContentType
 import com.popcorntime.android.domain.model.LibraryItem
 import com.popcorntime.android.domain.model.Season
 import com.popcorntime.android.domain.model.Show
+import com.popcorntime.android.domain.model.chooseEpisodeJump
+import com.popcorntime.android.domain.model.openingSeason
 import com.popcorntime.android.domain.model.seasons
 import com.popcorntime.android.domain.repository.LibraryRepository
 import com.popcorntime.android.domain.repository.ShowRepository
@@ -19,6 +24,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -51,6 +57,10 @@ data class ShowDetailUiState(
     val allWatched: Boolean = false,
     /** Composite keys "imdbId_sXeY" for episodes the user has watched. */
     val watchedEpisodeKeys: Set<String> = emptySet(),
+    /** Episode to mark as where the viewer is; follows [watchedEpisodeKeys]. Null for a new viewer. */
+    val episodeJump: EpisodeJump? = null,
+    /** One-shot request to scroll to [episodeJump]; see [ShowDetailViewModel.consumeJumpScroll]. */
+    val scrollToJump: Boolean = false,
     /** key = "imdbId_sXeY" → download state for that episode. */
     val episodeDownloads: Map<String, EpisodeDownloadState> = emptyMap(),
     /** One-shot message to surface in a snackbar (e.g. concurrent-download rejection). */
@@ -66,17 +76,28 @@ class ShowDetailViewModel @Inject constructor(
     private val repository: ShowRepository,
     private val libraryRepository: LibraryRepository,
     private val downloadManager: DownloadManager,
-    savedStateHandle: SavedStateHandle,
+    private val browserPrefs: BrowserPrefsStore,
+    private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
     private val imdbId: String = checkNotNull(savedStateHandle["imdbId"])
     private val typeStr: String = savedStateHandle["contentType"] ?: "show"
     private val contentType = if (typeStr == "anime") ContentType.ANIME else ContentType.SHOW
 
-    private val _uiState = MutableStateFlow(ShowDetailUiState())
+    private val _uiState = MutableStateFlow(
+        ShowDetailUiState(selectedSeason = savedStateHandle.get<Int>(KEY_SEASON) ?: 1),
+    )
     val uiState: StateFlow<ShowDetailUiState> = _uiState.asStateFlow()
 
     private var loadDetailJob: Job? = null
+
+    // The jump waits for both the full episode list and the first watched-list emission.
+    private var isDetailLoaded = false
+    private var isWatchedLoaded = false
+    private var jumpMode = EpisodeJumpMode.NEXT
+
+    /** True once the page has jumped, or the user has acted and must not be moved any more. */
+    private var isJumpSettled = savedStateHandle.get<Boolean>(KEY_JUMP_SETTLED) ?: false
 
     init {
         loadDetail()
@@ -94,7 +115,7 @@ class ShowDetailViewModel @Inject constructor(
                 it.copy(
                     show = cached,
                     seasons = seasons,
-                    selectedSeason = seasons.firstOrNull()?.number ?: 1,
+                    selectedSeason = seasonToShow(it.selectedSeason, cached),
                     isLoading = false,
                     // isEpisodesLoading stays true — full detail still in-flight
                 )
@@ -118,17 +139,20 @@ class ShowDetailViewModel @Inject constructor(
                 onSuccess = { show ->
                     ShowCache.put(show)
                     val seasons = show.seasons()
+                    isDetailLoaded = true
                     _uiState.update { state ->
                         state.copy(
                             show = show,
                             seasons = seasons,
-                            selectedSeason = seasons.firstOrNull()?.number ?: 1,
+                            selectedSeason = seasonToShow(state.selectedSeason, show),
                             isLoading = false,
                             isEpisodesLoading = false,
                             episodesError = null,
                             allWatched = computeAllWatched(show, state.watchedEpisodeKeys),
+                            episodeJump = computeJump(show, state.watchedEpisodeKeys),
                         )
                     }
+                    jumpIfReady()
                 },
                 onFailure = { e ->
                     if (_uiState.value.show == null) {
@@ -148,16 +172,68 @@ class ShowDetailViewModel @Inject constructor(
 
     private fun observeWatchedEpisodes() {
         viewModelScope.launch {
-            libraryRepository.observeWatched().collect { items ->
-                val keys = items.map { it.imdbId }.toSet()
+            combine(
+                libraryRepository.observeWatched(),
+                browserPrefs.episodeJumpMode.catch { emit(EpisodeJumpMode.NEXT) },
+            ) { items, mode ->
+                items.map { it.imdbId }.toSet() to mode
+            }.collect { (keys, mode) ->
+                jumpMode = mode
+                isWatchedLoaded = true
                 _uiState.update { state ->
                     state.copy(
                         watchedEpisodeKeys = keys,
                         allWatched = computeAllWatched(state.show, keys),
+                        episodeJump = computeJump(state.show, keys),
                     )
                 }
+                jumpIfReady()
             }
         }
+    }
+
+    // ── Jump to the viewer's episode ──────────────────────────────────────────
+
+    private fun computeJump(show: Show?, watchedKeys: Set<String>): EpisodeJump? = show?.let {
+        chooseEpisodeJump(
+            showImdbId = it.imdbId,
+            episodes = it.episodes,
+            watchedKeys = watchedKeys,
+            mode = jumpMode,
+            nowSeconds = System.currentTimeMillis() / 1000,
+        )
+    }
+
+    /** Keeps the current season once settled (e.g. on retry), otherwise the new-viewer default. */
+    private fun seasonToShow(current: Int, show: Show): Int {
+        val canKeep = show.episodes.isEmpty() || show.episodes.any { it.season == current }
+        return if (isJumpSettled && canKeep) current else openingSeason(show.episodes)
+    }
+
+    private fun jumpIfReady() {
+        if (isJumpSettled || !isDetailLoaded || !isWatchedLoaded) return
+        _uiState.update {
+            val jump = it.episodeJump
+            if (jump == null) it else it.copy(selectedSeason = jump.season, scrollToJump = true)
+        }
+        settleJump()
+    }
+
+    private fun settleJump() {
+        isJumpSettled = true
+        // Saved so a page restored after process death stays where the user left it.
+        savedStateHandle[KEY_JUMP_SETTLED] = true
+        savedStateHandle[KEY_SEASON] = _uiState.value.selectedSeason
+    }
+
+    /** The user has acted on the page: a jump that hasn't happened yet must not move them. */
+    fun cancelJump() {
+        settleJump()
+        consumeJumpScroll()
+    }
+
+    fun consumeJumpScroll() {
+        _uiState.update { it.copy(scrollToJump = false) }
     }
 
     private fun computeAllWatched(show: Show?, watchedKeys: Set<String>): Boolean {
@@ -204,6 +280,7 @@ class ShowDetailViewModel @Inject constructor(
 
     fun selectSeason(number: Int) {
         _uiState.update { it.copy(selectedSeason = number) }
+        cancelJump()
     }
 
     fun startEpisodeDownload(episode: Episode, quality: String) {
@@ -270,6 +347,7 @@ class ShowDetailViewModel @Inject constructor(
     }
 
     fun toggleEpisodeWatched(episode: Episode) {
+        cancelJump()
         val show = _uiState.value.show ?: return
         val key = "${show.imdbId}_s${episode.season}e${episode.episode}"
         viewModelScope.launch {
@@ -293,6 +371,7 @@ class ShowDetailViewModel @Inject constructor(
     }
 
     fun markAllWatched() {
+        cancelJump()
         viewModelScope.launch {
             val show = _uiState.value.show ?: return@launch
             val allKeys = mutableSetOf<String>()
@@ -325,4 +404,9 @@ class ShowDetailViewModel @Inject constructor(
         contentType = if (contentType == ContentType.ANIME) LibraryContentType.ANIME else LibraryContentType.SHOW,
         addedAt = System.currentTimeMillis(),
     )
+
+    private companion object {
+        const val KEY_JUMP_SETTLED = "episodeJumpSettled"
+        const val KEY_SEASON = "selectedSeason"
+    }
 }
