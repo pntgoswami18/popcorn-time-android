@@ -28,6 +28,10 @@ import com.popcorntime.android.R
 import com.popcorntime.android.domain.model.ALL_GENRES
 import com.popcorntime.android.domain.model.Movie
 import com.popcorntime.android.domain.model.SortOption
+import com.popcorntime.android.ui.browse.BrowseEmptyState
+import com.popcorntime.android.ui.browse.BrowsePagerState
+import com.popcorntime.android.ui.browse.LoadMoreEffect
+import com.popcorntime.android.ui.browse.browseFooter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,18 +84,18 @@ fun MovieBrowserScreen(
             )
 
             when {
-                state.isLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                state.paging.isLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
-                state.error != null -> ErrorView(state.error!!) { viewModel.loadMovies(reset = true) }
+                state.paging.items.isEmpty() -> BrowseEmptyState(state.paging, onResume = viewModel::resumeLoading)
                 else -> MovieGrid(
-                    movies = state.movies,
-                    watchedIds = state.watchedIds,
+                    paging = state.paging,
+                    fadedIds = state.fadedIds,
                     bookmarkedIds = state.bookmarkedIds,
-                    isLoadingMore = state.isLoadingMore,
                     onMovieClick = onMovieClick,
                     onBookmarkClick = viewModel::toggleBookmark,
-                    onLoadMore = { viewModel.loadMovies() },
+                    onLoadMore = viewModel::loadMore,
+                    onResume = viewModel::resumeLoading,
                 )
             }
         }
@@ -192,31 +196,16 @@ private fun FilterChipDropdown(
 
 @Composable
 private fun MovieGrid(
-    movies: List<Movie>,
-    watchedIds: Set<String>,
+    paging: BrowsePagerState<Movie>,
+    fadedIds: Set<String>,
     bookmarkedIds: Set<String>,
-    isLoadingMore: Boolean,
     onMovieClick: (String) -> Unit,
     onBookmarkClick: (String) -> Unit,
     onLoadMore: () -> Unit,
+    onResume: () -> Unit,
 ) {
     val gridState = rememberLazyGridState()
-
-    // Trigger load-more when near the end; guard against empty list to avoid an immediate loop
-    val shouldLoadMore by remember {
-        derivedStateOf {
-            when {
-                movies.isEmpty() || isLoadingMore -> false
-                else -> {
-                    val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                    lastVisible >= movies.size - 6
-                }
-            }
-        }
-    }
-    LaunchedEffect(shouldLoadMore) {
-        if (shouldLoadMore) onLoadMore()
-    }
+    LoadMoreEffect(gridState, paging.items.size, paging.isBusy, onLoadMore)
 
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 130.dp),
@@ -226,10 +215,10 @@ private fun MovieGrid(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        items(movies, key = { it.imdbId }) { movie ->
+        items(paging.items, key = { it.imdbId }) { movie ->
             MovieCard(
                 movie = movie,
-                isWatched = movie.imdbId in watchedIds,
+                isFaded = movie.imdbId in fadedIds,
                 isBookmarked = movie.imdbId in bookmarkedIds,
                 onClick = {
                     MovieCache.put(movie)   // seed cache before navigating
@@ -238,23 +227,14 @@ private fun MovieGrid(
                 onBookmarkClick = { onBookmarkClick(movie.imdbId) },
             )
         }
-        if (isLoadingMore) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(24.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-        }
+        browseFooter(paging, onResume)
     }
 }
 
 @Composable
 fun MovieCard(
     movie: Movie,
-    isWatched: Boolean,
+    isFaded: Boolean,
     isBookmarked: Boolean,
     onClick: () -> Unit,
     onBookmarkClick: () -> Unit,
@@ -274,8 +254,7 @@ fun MovieCard(
             modifier = Modifier.fillMaxSize(),
         )
 
-        // Dim overlay for watched items
-        if (isWatched) {
+        if (isFaded) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -355,18 +334,5 @@ fun MovieCard(
                 modifier = Modifier.size(18.dp),
             )
         }
-    }
-}
-
-@Composable
-private fun ErrorView(message: String, onRetry: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Text(message, color = MaterialTheme.colorScheme.error)
-        Spacer(Modifier.height(12.dp))
-        Button(onClick = onRetry) { Text("Retry") }
     }
 }

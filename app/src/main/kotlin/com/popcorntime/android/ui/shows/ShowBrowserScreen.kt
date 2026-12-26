@@ -25,6 +25,10 @@ import com.popcorntime.android.R
 import com.popcorntime.android.domain.model.ContentType
 import com.popcorntime.android.domain.model.SHOW_GENRES
 import com.popcorntime.android.domain.model.Show
+import com.popcorntime.android.ui.browse.BrowseEmptyState
+import com.popcorntime.android.ui.browse.BrowsePagerState
+import com.popcorntime.android.ui.browse.LoadMoreEffect
+import com.popcorntime.android.ui.browse.browseFooter
 
 val SHOW_SORT_OPTIONS = listOf("trending", "popularity", "updated", "rating", "year")
 
@@ -79,24 +83,18 @@ fun ShowBrowserScreen(
                 onSortSelect = viewModel::onSortSelect,
             )
             when {
-                state.isLoading -> Box(Modifier.fillMaxSize(), Alignment.Center) {
+                state.paging.isLoading -> Box(Modifier.fillMaxSize(), Alignment.Center) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
-                state.error != null -> Column(
-                    Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally
-                ) {
-                    Text(state.error!!, color = MaterialTheme.colorScheme.error)
-                    Spacer(Modifier.height(12.dp))
-                    Button(onClick = { viewModel.loadShows(reset = true) }) { Text("Retry") }
-                }
+                state.paging.items.isEmpty() -> BrowseEmptyState(state.paging, onResume = viewModel::resumeLoading)
                 else -> ShowGrid(
-                    shows = state.shows,
-                    watchedIds = state.watchedIds,
+                    paging = state.paging,
+                    fadedIds = state.fadedIds,
                     bookmarkedIds = state.bookmarkedIds,
-                    isLoadingMore = state.isLoadingMore,
                     onShowClick = onShowClick,
                     onBookmarkClick = viewModel::toggleBookmark,
-                    onLoadMore = { viewModel.loadShows() },
+                    onLoadMore = viewModel::loadMore,
+                    onResume = viewModel::resumeLoading,
                 )
             }
         }
@@ -153,27 +151,16 @@ private fun ShowFilterBar(
 
 @Composable
 private fun ShowGrid(
-    shows: List<Show>,
-    watchedIds: Set<String>,
+    paging: BrowsePagerState<Show>,
+    fadedIds: Set<String>,
     bookmarkedIds: Set<String>,
-    isLoadingMore: Boolean,
     onShowClick: (String) -> Unit,
     onBookmarkClick: (String) -> Unit,
     onLoadMore: () -> Unit,
+    onResume: () -> Unit,
 ) {
     val gridState = rememberLazyGridState()
-    val shouldLoadMore by remember {
-        derivedStateOf {
-            when {
-                shows.isEmpty() || isLoadingMore -> false
-                else -> {
-                    val last = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                    last >= shows.size - 6
-                }
-            }
-        }
-    }
-    LaunchedEffect(shouldLoadMore) { if (shouldLoadMore) onLoadMore() }
+    LoadMoreEffect(gridState, paging.items.size, paging.isBusy, onLoadMore)
 
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 130.dp),
@@ -183,10 +170,10 @@ private fun ShowGrid(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        items(shows, key = { it.imdbId }) { show ->
+        items(paging.items, key = { it.imdbId }) { show ->
             ShowCard(
                 show = show,
-                isWatched = show.imdbId in watchedIds,
+                isFaded = show.imdbId in fadedIds,
                 isBookmarked = show.imdbId in bookmarkedIds,
                 onClick = {
                     ShowCache.put(show)
@@ -195,21 +182,14 @@ private fun ShowGrid(
                 onBookmarkClick = { onBookmarkClick(show.imdbId) },
             )
         }
-        if (isLoadingMore) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp),
-                        color = MaterialTheme.colorScheme.primary)
-                }
-            }
-        }
+        browseFooter(paging, onResume)
     }
 }
 
 @Composable
 fun ShowCard(
     show: Show,
-    isWatched: Boolean,
+    isFaded: Boolean,
     isBookmarked: Boolean,
     onClick: () -> Unit,
     onBookmarkClick: () -> Unit,
@@ -228,7 +208,7 @@ fun ShowCard(
             error = painterResource(R.drawable.posterholder),
             modifier = Modifier.fillMaxSize(),
         )
-        if (isWatched) {
+        if (isFaded) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)))
         }
         Box(
