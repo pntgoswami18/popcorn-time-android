@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Torrent service -->
+    <string name="torrent_channel_name">Streams and downloads</string>
+    <string name="torrent_channel_description">Progress of the active stream or download</string>
+    <string name="torrent_notification_downloading">Downloading</string>
+    <string name="torrent_notification_buffering">Buffering</string>
+    <string name="torrent_notification_streaming">Streaming</string>
+    <string name="torrent_notification_stopping">Stopping…</string>
+    <!-- 1: phase, e.g. "Downloading"; 2: percent; 3: size per second, e.g. "1.2 MB" -->
+    <string name="torrent_notification_progress">%1$s · %2$d%% · %3$s/s</string>
+    <string name="torrent_notification_action_stop">Stop</string>
+    <string name="torrent_stream_stopped">Stream stopped from the notification</string>
+</resources>

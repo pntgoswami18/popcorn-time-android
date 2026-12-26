@@ -1,7 +1,5 @@
 package com.popcorntime.android.ui.player
 
-import android.content.Context
-import android.content.Intent
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -16,7 +14,8 @@ import com.popcorntime.android.data.remote.PlaybackQueue
 import com.popcorntime.android.data.subtitles.Subtitle
 import com.popcorntime.android.data.subtitles.SubtitleService
 import com.popcorntime.android.data.torrent.TorrentEngine
-import com.popcorntime.android.data.torrent.TorrentService
+import com.popcorntime.android.data.torrent.TorrentOwner
+import com.popcorntime.android.data.torrent.TorrentSession
 import com.popcorntime.android.data.trakt.TraktScrobbleService
 import com.popcorntime.android.domain.model.CastState
 import com.popcorntime.android.domain.model.ContentType
@@ -28,7 +27,6 @@ import com.popcorntime.android.domain.repository.LibraryRepository
 import com.popcorntime.android.ui.movies.MovieCache
 import com.popcorntime.android.ui.shows.ShowCache
 import dagger.hilt.android.lifecycle.HiltViewModel
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,7 +64,7 @@ class PlayerViewModel @Inject constructor(
     private val traktScrobbleService: TraktScrobbleService,
     val playbackController: PlaybackController,
     val playbackQueue: PlaybackQueue,
-    @ApplicationContext private val context: Context,
+    private val torrentSession: TorrentSession,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -110,6 +108,9 @@ class PlayerViewModel @Inject constructor(
     // Position save job
     private var positionSaveJob: Job? = null
     private var resumeJob: Job? = null
+
+    /** The torrent this player started, if any. Stays null when playing a local file. */
+    private var torrentOwner: TorrentOwner? = null
 
     init {
         castManager.chromeCaster.registerSessionListener()
@@ -163,8 +164,7 @@ class PlayerViewModel @Inject constructor(
                     torrentEngine.setError("No torrent found for quality: $currentQuality")
                     return
                 }
-            context.startForegroundService(Intent(context, TorrentService::class.java))
-            torrentEngine.startStream(torrent)
+            torrentOwner = torrentSession.startStream(torrent, movie.title)
             resumePositionAfterReady()
             return
         }
@@ -196,8 +196,7 @@ class PlayerViewModel @Inject constructor(
             peers = episodeTorrent.peers,
             hash = "",
         )
-        context.startForegroundService(Intent(context, TorrentService::class.java))
-        torrentEngine.startStream(torrent)
+        torrentOwner = torrentSession.startStream(torrent, "${show.title} S${currentSeason}E${currentEpisode}")
         resumePositionAfterReady()
     }
 
@@ -323,8 +322,9 @@ class PlayerViewModel @Inject constructor(
         countdownJob?.cancel()
         countdownJob = null
         pendingNextItem = null
-        torrentEngine.stopCurrent()
-        context.stopService(Intent(context, TorrentService::class.java))
+        // Only stops what this player started: a background download keeps running.
+        torrentOwner?.let { torrentSession.release(it) }
+        torrentOwner = null
         castManager.disconnect()
         castManager.dlnaDiscovery.stopDiscovery()
     }
@@ -434,8 +434,7 @@ class PlayerViewModel @Inject constructor(
             peers = 0,
             hash = "",
         )
-        context.startForegroundService(Intent(context, TorrentService::class.java))
-        torrentEngine.startStream(torrent)
+        torrentOwner = torrentSession.startStream(torrent, next.title)
         resumePositionAfterReady()
     }
 

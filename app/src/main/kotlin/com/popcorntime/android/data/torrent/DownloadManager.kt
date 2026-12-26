@@ -13,13 +13,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.io.File
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -35,6 +36,7 @@ data class DownloadStats(
 @Singleton
 class DownloadManager @Inject constructor(
     private val torrentEngine: TorrentEngine,
+    private val torrentSession: TorrentSession,
     private val downloadDao: DownloadDao,
     @ApplicationContext private val context: Context,
 ) {
@@ -46,10 +48,9 @@ class DownloadManager @Inject constructor(
     private val activeDownloadImdbId: AtomicReference<String?> = AtomicReference(null)
     private val inFlightIds = Collections.synchronizedSet(mutableSetOf<String>())
 
-    /** Set to the download's imdbId right before torrentEngine.startStream is invoked for it,
-     *  cleared when its coroutine finishes. Gates cancelDownload's stopCurrent() so we never
-     *  stop a torrent the engine is running for someone else (e.g. a stream). */
-    private val engineStartedForImdbId: AtomicReference<String?> = AtomicReference(null)
+    /** The engine slot each started download holds. Releasing it stops the torrent, but only
+     *  if the download still owns it, so we never stop one that belongs to a stream. */
+    private val torrentOwners = ConcurrentHashMap<String, TorrentOwner>()
 
     /** Observable mirror of [activeDownloadImdbId] so the UI can tell which incomplete
      *  entity is the actively-downloading one even before stats start arriving. */
@@ -85,6 +86,7 @@ class DownloadManager @Inject constructor(
                 inFlightIds.remove(imdbId)
                 return@launch
             }
+            var owner: TorrentOwner? = null
             try {
                 // Set activeDownloadImdbId BEFORE any suspend call so that cancelDownload's
                 // compareAndSet can always find it from the moment this try body begins.
@@ -120,77 +122,30 @@ class DownloadManager @Inject constructor(
                     peers = 0,
                     hash = "",
                 )
-                // Mark that the engine is (about to be) running THIS download, then
-                // re-check cancellation one last time: if cancel fired in between, abort
-                // before the engine starts.
-                engineStartedForImdbId.set(imdbId)
+                owner = torrentSession.startDownload(torrent, title, saveDir)
+                torrentOwners[imdbId] = owner
+                // Re-check cancellation one last time: a cancel that ran before the line
+                // above found no owner to release.
                 if (imdbId !in inFlightIds || activeDownloadImdbId.get() != imdbId) {
-                    engineStartedForImdbId.compareAndSet(imdbId, null)
                     downloadDao.delete(imdbId)
                     return@launch
                 }
-                torrentEngine.startStream(torrent, saveDir)
-                // Collect live stats while the torrent is downloading
-                val statsJob = launch {
-                    torrentEngine.state.collect { state ->
-                        when (state) {
-                            is StreamState.Buffering -> _activeDownloadStats.value = DownloadStats(
-                                imdbId = imdbId,
-                                progress = state.progress,
-                                downloadedBytes = torrentEngine.downloadedBytes.value,
-                                totalBytes = torrentEngine.totalBytes.value,
-                                downloadSpeedBps = state.downloadSpeed,
-                            )
-                            is StreamState.Ready -> _activeDownloadStats.value = DownloadStats(
-                                imdbId = imdbId,
-                                progress = state.progress,
-                                downloadedBytes = torrentEngine.downloadedBytes.value,
-                                totalBytes = torrentEngine.totalBytes.value,
-                                downloadSpeedBps = state.downloadSpeed,
-                            )
-                            else -> {}
+                when (val outcome = awaitOutcome(imdbId, owner, saveDir)) {
+                    is DownloadOutcome.Complete -> {
+                        // Guard: only mark complete while we're still the active download.
+                        if (activeDownloadImdbId.get() == imdbId) {
+                            downloadDao.markComplete(imdbId, outcome.filePath, System.currentTimeMillis())
+                        } else {
+                            // Cancelled while finishing — make sure no zombie row remains.
+                            downloadDao.delete(imdbId)
                         }
                     }
-                }
-                // Wait for streaming-ready, error, or cancel (Idle).
-                val readyOrError = torrentEngine.state.first {
-                    it is StreamState.Ready || it is StreamState.Error || it is StreamState.Idle
-                }
-                if (readyOrError is StreamState.Error || readyOrError is StreamState.Idle) {
-                    statsJob.cancel()
-                    _activeDownloadStats.value = null
-                    downloadDao.delete(imdbId)
-                    activeDownloadImdbId.compareAndSet(imdbId, null)
-                    return@launch
-                }
-                val finalState = torrentEngine.state.first { state ->
-                    state is StreamState.Error || state is StreamState.Idle ||
-                        (state is StreamState.Ready && isFullyDownloaded(state))
-                }
-                statsJob.cancel()
-                _activeDownloadStats.value = null
-                if (finalState is StreamState.Error) {
-                    downloadDao.delete(imdbId)
-                    activeDownloadImdbId.compareAndSet(imdbId, null)
-                    return@launch
-                }
-                if (finalState is StreamState.Idle) {
-                    downloadDao.delete(imdbId)
-                    activeDownloadImdbId.compareAndSet(imdbId, null)
-                    return@launch
-                }
-                if (finalState is StreamState.Ready) {
-                    // Guard: only mark complete while we're still the active download.
-                    // If we were cancelled/preempted, the engine's file path may belong
-                    // to something else entirely.
-                    if (activeDownloadImdbId.get() == imdbId) {
-                        val videoFilePath = torrentEngine.getVideoFilePath() ?: saveDir.absolutePath
-                        downloadDao.markComplete(imdbId, videoFilePath, System.currentTimeMillis())
-                        activeDownloadImdbId.compareAndSet(imdbId, null)
-                    } else {
-                        // Cancelled while finishing — make sure no zombie row remains.
+                    is DownloadOutcome.Failed -> {
                         downloadDao.delete(imdbId)
+                        // Keep the error visible: a player may be the one that reported it.
+                        torrentSession.release(owner, error = outcome.message)
                     }
+                    else -> downloadDao.delete(imdbId)
                 }
             } finally {
                 // Always clean up, even if an uncaught exception escapes the try body
@@ -198,7 +153,11 @@ class DownloadManager @Inject constructor(
                 // would stay set permanently and startDownload would reject every future
                 // download as "already in progress".
                 _activeDownloadStats.value = null
-                engineStartedForImdbId.compareAndSet(imdbId, null)
+                // Stops the torrent (and with it the foreground service) if it is still ours.
+                owner?.let {
+                    torrentOwners.remove(imdbId, it)
+                    torrentSession.release(it)
+                }
                 activeDownloadImdbId.compareAndSet(imdbId, null)
                 _activeImdbId.compareAndSet(imdbId, null)
                 inFlightIds.remove(imdbId)
@@ -213,42 +172,60 @@ class DownloadManager @Inject constructor(
         // startStream) and aborts if the id is gone.
         inFlightIds.remove(imdbId)
         scope.launch {
-            // compareAndSet atomically clears the active-ID only when it still matches,
-            // preventing a TOCTOU race where another coroutine changes activeDownloadImdbId
-            // between our read and the stopCurrent() call.
-            if (activeDownloadImdbId.compareAndSet(imdbId, null)) {
-                _activeImdbId.compareAndSet(imdbId, null)
-                // Only stop the engine if startStream was actually invoked for THIS
-                // download — otherwise we'd stop whatever else (e.g. a stream) owns
-                // the single-slot engine.
-                if (engineStartedForImdbId.compareAndSet(imdbId, null)) {
-                    torrentEngine.stopCurrent()
-                }
-            }
+            releaseEngine(imdbId)
             downloadDao.delete(imdbId)
         }
     }
 
-    private fun isFullyDownloaded(state: StreamState.Ready): Boolean {
-        if (state.progress >= 0.99f) return true
-        val total = torrentEngine.totalBytes.value
-        val downloaded = torrentEngine.downloadedBytes.value
-        return total > 0L && downloaded >= total
+    /** Publishes live stats until the download completes, fails or loses the engine. */
+    private suspend fun awaitOutcome(imdbId: String, owner: TorrentOwner, saveDir: File): DownloadOutcome =
+        // The owner is part of the trigger because a stream replacing this download can be
+        // conflated into a single Buffering -> Buffering change. Ownership itself is read
+        // together with the engine values, since combine() may pair old with new.
+        combine(torrentSession.owner, torrentEngine.state) { _, state ->
+            torrentSession.ifOwnedBy(owner) {
+                val downloaded = torrentEngine.downloadedBytes.value
+                val total = torrentEngine.totalBytes.value
+                publishStats(imdbId, state, downloaded, total)
+                downloadOutcome(
+                    ownsSlot = true,
+                    state = state,
+                    downloadedBytes = downloaded,
+                    totalBytes = total,
+                    saveDir = saveDir,
+                    videoFilePath = torrentEngine::getVideoFilePath,
+                )
+            } ?: DownloadOutcome.Lost
+        }.first { it != DownloadOutcome.InProgress }
+
+    private fun publishStats(imdbId: String, state: StreamState, downloaded: Long, total: Long) {
+        val (progress, speed) = when (state) {
+            is StreamState.Buffering -> state.progress to state.downloadSpeed
+            is StreamState.Ready -> state.progress to state.downloadSpeed
+            else -> return
+        }
+        _activeDownloadStats.value = DownloadStats(
+            imdbId = imdbId,
+            progress = progress,
+            downloadedBytes = downloaded,
+            totalBytes = total,
+            downloadSpeedBps = speed,
+        )
+    }
+
+    /** Stops the engine if it is running this download, and gives up the active slot. */
+    private fun releaseEngine(imdbId: String) {
+        if (activeDownloadImdbId.compareAndSet(imdbId, null)) {
+            _activeImdbId.compareAndSet(imdbId, null)
+        }
+        torrentOwners.remove(imdbId)?.let { torrentSession.release(it) }
     }
 
     fun deleteDownload(imdbId: String) {
         // Signal any in-progress download to abort before touching files.
         inFlightIds.remove(imdbId)
         scope.launch {
-            // Stop the torrent engine if it is actively downloading this item.
-            // Mirrors cancelDownload's CAS pattern so we never stop a stream
-            // that belongs to a different imdbId.
-            if (activeDownloadImdbId.compareAndSet(imdbId, null)) {
-                _activeImdbId.compareAndSet(imdbId, null)
-                if (engineStartedForImdbId.compareAndSet(imdbId, null)) {
-                    torrentEngine.stopCurrent()
-                }
-            }
+            releaseEngine(imdbId)
             val entity = downloads.value.find { it.imdbId == imdbId }
             val root = downloadsRootDir()
             // New layout: every download lives in its own <root>/<imdbId> subdirectory.
