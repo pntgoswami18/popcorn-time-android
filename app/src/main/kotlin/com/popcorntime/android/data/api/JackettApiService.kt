@@ -9,6 +9,8 @@ import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -65,6 +67,7 @@ class JackettApiService @Inject constructor(private val client: HttpClient) {
                 parameter("Category[]", category)
             }.body<JackettResultsResponse>().results
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             Timber.w(e, "JackettApiService: search failed for query=$query")
             emptyList()
         }

@@ -14,11 +14,15 @@ data class BrowseVisibility(
         get() = if (watchedDisplay == WatchedDisplay.FADE) watchedIds else emptySet()
 
     fun allows(movie: Movie): Boolean =
-        allowsWatched(movie.imdbId) && movie.rating >= minimumRating && allowsCertification(movie.certification)
+        allowsWatched(movie.imdbId) && allowsRating(movie) && allowsCertification(movie.certification)
 
     /** Show data has no age rating, so [maxContentRating] does not apply. */
     fun allows(show: Show): Boolean =
         allowsWatched(show.imdbId) && show.rating >= minimumRating
+
+    /** Jackett never supplies a rating, so filtering on it would hide every result. */
+    private fun allowsRating(movie: Movie): Boolean =
+        movie.isFromJackett || movie.rating >= minimumRating
 
     private fun allowsWatched(imdbId: String): Boolean =
         watchedDisplay != WatchedDisplay.HIDE || imdbId !in watchedIds

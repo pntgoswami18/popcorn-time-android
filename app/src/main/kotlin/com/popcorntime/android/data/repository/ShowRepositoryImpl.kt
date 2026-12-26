@@ -6,6 +6,7 @@ import com.popcorntime.android.data.api.ShowApiService
 import com.popcorntime.android.data.api.ShowDetailResult
 import com.popcorntime.android.data.api.dto.EztvTorrentDto
 import com.popcorntime.android.data.api.dto.TvMazeEpisodeDto
+import com.popcorntime.android.data.api.isNotFound
 import com.popcorntime.android.data.api.toDetailDomain
 import com.popcorntime.android.data.api.toEpisodeTorrent
 import com.popcorntime.android.data.api.toSummaryDomain
@@ -21,8 +22,6 @@ import com.popcorntime.android.domain.model.Show
 import com.popcorntime.android.domain.model.ShowFilter
 import com.popcorntime.android.domain.model.TorrentSource
 import com.popcorntime.android.domain.repository.ShowRepository
-import io.ktor.client.plugins.ClientRequestException
-import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.Flow
@@ -48,12 +47,9 @@ class ShowRepositoryImpl @Inject constructor(
             Result.success(api.listShows(filter).map { it.toSummaryDomain(isAnime) })
         } catch (e: CancellationException) {
             throw e
-        } catch (e: ClientRequestException) {
-            // Mirrors answer 404 for a page past the end of the catalogue.
-            if (e.response.status == HttpStatusCode.NotFound) Result.success(emptyList())
-            else Result.failure(e)
         } catch (e: Exception) {
-            Result.failure(e)
+            if (filter.page > 1 && e.isNotFound()) Result.success(emptyList())
+            else Result.failure(e)
         }
     }
 

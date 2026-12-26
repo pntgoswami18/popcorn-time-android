@@ -179,4 +179,58 @@ class BrowsePagerTest {
         assertNull(state.error)
         assertEquals(listOf(1, 2, 2), requestedPages)
     }
+
+    /** "a" is visible, and the pages after it are a paused run without matches. */
+    private fun servePaused() {
+        hideX()
+        serve(listOf("a", "x0"), *Array(20) { listOf("x${it + 1}") })
+        pager.loadMore()
+        assertTrue(state.isPaused)
+        requestedPages.clear()
+    }
+
+    @Test
+    fun `a filter change that shows nothing more keeps the pause`() {
+        servePaused()
+        pager.setVisibility { it == "a" }
+        assertTrue(state.isPaused)
+
+        pager.resume()
+        assertEquals(BrowsePager.MAX_AUTO_FETCH_PAGES, requestedPages.size)
+    }
+
+    @Test
+    fun `a filter change that shows more ends the pause`() {
+        servePaused()
+        showAll()
+        assertFalse(state.isPaused)
+        pager.loadMore()
+        assertEquals(1, requestedPages.size)
+    }
+
+    @Test
+    fun `repeated rule updates do not each load more pages`() {
+        hideX()
+        serve(*Array(50) { listOf("x$it") })
+        assertTrue(state.isPaused)
+        requestedPages.clear()
+
+        repeat(5) { hideX() }
+        assertEquals(emptyList<Int>(), requestedPages)
+        assertTrue(state.isPaused)
+    }
+
+    @Test
+    fun `nothing is requested after a page marked as last`() {
+        hideX()
+        pager.reset { page ->
+            requestedPages += page
+            Result.success(BrowsePage(listOf("x$page"), rawCount = 1, isLast = true))
+        }
+        pager.loadMore()
+        pager.resume()
+        assertEquals(listOf(1), requestedPages)
+        assertFalse(state.hasMore)
+        assertFalse(state.isPaused)
+    }
 }

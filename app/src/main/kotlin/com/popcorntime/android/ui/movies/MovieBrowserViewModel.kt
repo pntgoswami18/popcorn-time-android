@@ -79,7 +79,7 @@ class MovieBrowserViewModel @Inject constructor(
             queryTerm = state.searchQuery,
         )
         pager.reset { page ->
-            repository.getMovies(filter.copy(page = page)).map { BrowsePage(it.movies, it.rawCount) }
+            repository.getMovies(filter.copy(page = page)).map { BrowsePage(it.movies, it.rawCount, it.isLast) }
         }
     }
 

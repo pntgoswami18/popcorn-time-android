@@ -31,24 +31,25 @@ private const val LOAD_MORE_THRESHOLD = 6
 
 /**
  * Asks for more while the end of the grid is near. Re-checks after every load, because
- * a filtered page may add too few titles to move the end out of view.
+ * a filtered page may add too few titles to move the end out of view, and when a pause ends.
  */
 @Composable
 internal fun LoadMoreEffect(
     gridState: LazyGridState,
-    itemCount: Int,
-    isBusy: Boolean,
+    paging: BrowsePagerState<*>,
     onLoadMore: () -> Unit,
 ) {
     val currentOnLoadMore by rememberUpdatedState(onLoadMore)
+    val itemCount = paging.items.size
+    val canLoad = !paging.isBusy && !paging.isPaused
     val isNearEnd by remember(gridState, itemCount) {
         derivedStateOf {
             val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
             lastVisible != null && lastVisible >= itemCount - LOAD_MORE_THRESHOLD
         }
     }
-    LaunchedEffect(isNearEnd, itemCount, isBusy) {
-        if (isNearEnd && !isBusy) currentOnLoadMore()
+    LaunchedEffect(isNearEnd, itemCount, canLoad) {
+        if (isNearEnd && canLoad) currentOnLoadMore()
     }
 }
 

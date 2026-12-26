@@ -14,8 +14,9 @@ import kotlinx.coroutines.launch
  *
  * @param rawCount how many titles the server returned, before any client-side
  *   filtering. Zero is what marks the end of the catalogue.
+ * @param isLast the source already knows nothing follows this page.
  */
-data class BrowsePage<out T>(val items: List<T>, val rawCount: Int)
+data class BrowsePage<out T>(val items: List<T>, val rawCount: Int, val isLast: Boolean = false)
 
 data class BrowsePagerState<out T>(
     /** Loaded titles that pass the current visibility rule. */
@@ -84,12 +85,18 @@ class BrowsePager<T>(
         startLoad()
     }
 
+    /**
+     * Re-filters what is loaded. A pause ends only when this brings up more titles:
+     * otherwise nothing would restart loading from the grid, and rules that change on
+     * their own (the watched list) would each set off another run of requests.
+     */
     fun setVisibility(isVisible: (T) -> Boolean) {
         val isFirst = visibility == null
         visibility = isVisible
         _state.update {
-            // A new rule can match where the old one did not; a failure stays a failure.
-            it.copy(items = visibleItems(), isPaused = it.isPaused && it.error != null)
+            val items = visibleItems()
+            // A failure stays a failure.
+            it.copy(items = items, isPaused = it.isPaused && (it.error != null || items.size <= it.items.size))
         }
         when {
             isFirst && _state.value.isBusy -> startLoad()
@@ -115,9 +122,9 @@ class BrowsePager<T>(
                 nextPage++
                 val newItems = page.items.filter { loaded.putIfAbsent(keyOf(it), it) == null }
                 val nothingNew = newItems.none(::isVisible)
-                if (shouldAutoFetchNextPage(nothingNew, page.rawCount, attempts)) continue
+                val hasMore = page.rawCount > 0 && !page.isLast
+                if (hasMore && shouldAutoFetchNextPage(nothingNew, page.rawCount, attempts)) continue
 
-                val hasMore = page.rawCount > 0
                 _state.update {
                     it.copy(
                         items = visibleItems(),

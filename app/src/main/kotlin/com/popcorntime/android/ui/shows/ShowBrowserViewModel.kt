@@ -63,10 +63,11 @@ class ShowBrowserViewModel @Inject constructor(
         observeBookmarked()
     }
 
-    /** Runs each time the screen appears; only loads if there is nothing for [type] yet. */
+    /** Runs each time the screen appears; only loads on a new [type] or to retry a failed first load. */
     fun init(type: ContentType) {
         val paging = pager.state.value
-        if (contentType == type && (paging.isBusy || paging.items.isNotEmpty())) return
+        val hasFailed = paging.error != null && paging.items.isEmpty()
+        if (contentType == type && !hasFailed) return
         contentType = type
         reload()
     }

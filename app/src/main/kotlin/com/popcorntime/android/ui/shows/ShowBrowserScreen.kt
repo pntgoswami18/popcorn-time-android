@@ -192,7 +192,7 @@ private fun ShowGrid(
     onResume: () -> Unit,
 ) {
     val gridState = rememberLazyGridState()
-    LoadMoreEffect(gridState, paging.items.size, paging.isBusy, onLoadMore)
+    LoadMoreEffect(gridState, paging, onLoadMore)
 
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 130.dp),

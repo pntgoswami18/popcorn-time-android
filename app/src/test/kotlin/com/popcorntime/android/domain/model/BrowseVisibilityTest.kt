@@ -67,4 +67,11 @@ class BrowseVisibilityTest {
     fun `the age limit does not touch shows`() {
         assertTrue(BrowseVisibility(maxContentRating = ContentRating.G).allows(testShow("tt1")))
     }
+
+    @Test
+    fun `jackett movies have no rating to filter on but still obey the age limit`() {
+        val movie = testMovie("jackett:abc", rating = 0.0, certification = "")
+        assertTrue(BrowseVisibility(minimumRating = 9).allows(movie))
+        assertFalse(BrowseVisibility(maxContentRating = ContentRating.PG_13).allows(movie))
+    }
 }

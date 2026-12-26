@@ -24,6 +24,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ShowBrowserViewModelTest {
@@ -35,7 +36,7 @@ class ShowBrowserViewModelTest {
 
         override suspend fun getShows(filter: ShowFilter): Result<List<Show>> {
             requests += filter
-            return Result.success(answer(filter))
+            return runCatching { answer(filter) }
         }
 
         override suspend fun getShowDetail(imdbId: String, type: ContentType): Result<Show> = TODO()
@@ -122,5 +123,37 @@ class ShowBrowserViewModelTest {
 
         viewModel.onMinimumRatingSelect(0)
         assertEquals(listOf("tt1", "tt2"), viewModel.shownIds)
+    }
+
+    @Test
+    fun `returning to an empty grid does not start over`() = runTest {
+        val repository = FakeShowRepository { filter ->
+            if (filter.page == 1) listOf(testShow("tt1", rating = 5.0)) else emptyList()
+        }
+        val viewModel = viewModel(repository)
+        viewModel.onMinimumRatingSelect(8)
+        viewModel.init(ContentType.SHOW)
+        viewModel.init(ContentType.SHOW)
+        assertEquals(emptyList<String>(), viewModel.shownIds)
+        assertEquals(listOf(1, 2), repository.requests.map { it.page })
+    }
+
+    @Test
+    fun `returning after a failed load or for another type loads again`() = runTest {
+        var isOnline = false
+        val repository = FakeShowRepository {
+            if (isOnline) listOf(testShow("tt1")) else throw IOException("down")
+        }
+        val viewModel = viewModel(repository)
+        viewModel.init(ContentType.SHOW)
+        isOnline = true
+        viewModel.init(ContentType.SHOW)
+        assertEquals(listOf("tt1"), viewModel.shownIds)
+
+        viewModel.init(ContentType.ANIME)
+        assertEquals(
+            listOf(ContentType.SHOW, ContentType.SHOW, ContentType.ANIME),
+            repository.requests.map { it.type },
+        )
     }
 }
