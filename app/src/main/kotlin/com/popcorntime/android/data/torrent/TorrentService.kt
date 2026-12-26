@@ -86,8 +86,14 @@ class TorrentService : Service() {
 
     override fun onDestroy() {
         // Deliberately does NOT touch the engine. It is a process-wide singleton that
+<<<<<<< HEAD
         // outlives this service, and whoever owns the torrent stops it. onDestroy also runs
         // asynchronously, so stopping here could kill a torrent that was just started.
+=======
+        // outlives this service, and whoever stops the service stops the torrent first.
+        // onDestroy also runs asynchronously, so stopping here could kill a stream that
+        // was started just after stopService().
+>>>>>>> origin/main
         serviceScope.cancel()
         powerLocks.release()
         super.onDestroy()
