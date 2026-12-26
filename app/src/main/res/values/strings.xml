@@ -14,4 +14,34 @@
     <!-- Show detail -->
     <string name="show_detail_up_next">Up next · Season %1$d</string>
     <string name="show_detail_last_watched">Last watched · Season %1$d</string>
+    <string name="subtitle_auto_select">Auto-select subtitles</string>
+    <string name="subtitle_auto_select_summary">Load the best match in your preferred language when a video starts. Each one counts towards your daily OpenSubtitles download limit.</string>
+    <string name="subtitle_language_order">Order of preference: %1$s</string>
+    <string name="subtitle_load_failed">Could not load the subtitle. You may have reached your daily OpenSubtitles limit.</string>
+    <string name="subtitle_style_title">Subtitle appearance</string>
+    <string name="subtitle_style_preview">This is how subtitles will look</string>
+    <string name="subtitle_style_size">Size: %1$d%%</string>
+    <string name="subtitle_style_font">Font</string>
+    <string name="subtitle_style_bold">Bold</string>
+    <string name="subtitle_style_edge">Edge</string>
+    <string name="subtitle_style_color">Text color</string>
+    <string name="subtitle_style_background">Background</string>
+    <string name="subtitle_font_default">Default</string>
+    <string name="subtitle_font_sans_serif">Sans serif</string>
+    <string name="subtitle_font_serif">Serif</string>
+    <string name="subtitle_font_monospace">Monospace</string>
+    <string name="subtitle_font_condensed">Condensed</string>
+    <string name="subtitle_font_casual">Casual</string>
+    <string name="subtitle_edge_none">None</string>
+    <string name="subtitle_edge_outline">Outline</string>
+    <string name="subtitle_edge_drop_shadow">Drop shadow</string>
+    <string name="subtitle_edge_raised">Raised</string>
+    <string name="subtitle_edge_depressed">Depressed</string>
+    <string name="subtitle_color_white">White</string>
+    <string name="subtitle_color_yellow">Yellow</string>
+    <string name="subtitle_color_cyan">Cyan</string>
+    <string name="subtitle_color_green">Green</string>
+    <string name="subtitle_background_none">None</string>
+    <string name="subtitle_background_translucent">Translucent</string>
+    <string name="subtitle_background_solid">Solid</string>
 </resources>

@@ -1,5 +1,7 @@
 package com.popcorntime.android.ui.player
 
+import android.content.Context
+import android.provider.OpenableColumns
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -11,8 +13,11 @@ import com.popcorntime.android.data.player.PlaybackPositionStore
 import com.popcorntime.android.data.remote.PlaybackCommand
 import com.popcorntime.android.data.remote.PlaybackController
 import com.popcorntime.android.data.remote.PlaybackQueue
+import com.popcorntime.android.data.subtitles.OsTokenStore
 import com.popcorntime.android.data.subtitles.Subtitle
 import com.popcorntime.android.data.subtitles.SubtitleService
+import com.popcorntime.android.data.subtitles.SubtitleStyle
+import com.popcorntime.android.data.subtitles.SubtitleStyleStore
 import com.popcorntime.android.data.torrent.TorrentEngine
 import com.popcorntime.android.data.torrent.TorrentOwner
 import com.popcorntime.android.data.torrent.TorrentSession
@@ -27,23 +32,24 @@ import com.popcorntime.android.domain.repository.LibraryRepository
 import com.popcorntime.android.ui.movies.MovieCache
 import com.popcorntime.android.ui.shows.ShowCache
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class PlayerUiState(
-    val subtitles: List<Subtitle> = emptyList(),
-    val selectedSubtitle: Subtitle? = null,
-    val subtitleUrl: String? = null,
-    val isLoadingSubtitles: Boolean = false,
     val showSubtitlePicker: Boolean = false,
     val showCastSheet: Boolean = false,
     val castState: CastState = CastState.Idle,
@@ -57,6 +63,8 @@ data class PlayerUiState(
 class PlayerViewModel @Inject constructor(
     private val torrentEngine: TorrentEngine,
     private val subtitleService: SubtitleService,
+    private val osTokenStore: OsTokenStore,
+    subtitleStyleStore: SubtitleStyleStore,
     private val libraryRepository: LibraryRepository,
     private val castManager: CastManager,
     private val kodiPrefsStore: KodiPrefsStore,
@@ -65,6 +73,7 @@ class PlayerViewModel @Inject constructor(
     val playbackController: PlaybackController,
     val playbackQueue: PlaybackQueue,
     private val torrentSession: TorrentSession,
+    @ApplicationContext private val context: Context,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -90,6 +99,19 @@ class PlayerViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(PlayerUiState())
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
+
+    private val subtitleSession = SubtitleSession(
+        scope = viewModelScope,
+        search = { id, season, episode -> subtitleService.searchSubtitles(id, season, episode) },
+        fetchUrl = subtitleService::getDownloadUrl,
+        autoSelectLanguages = {
+            if (osTokenStore.isAutoSelectEnabled()) osTokenStore.getPreferredLanguages() else null
+        },
+    )
+    val subtitleState: StateFlow<SubtitleSessionState> = subtitleSession.state
+
+    val subtitleStyle: StateFlow<SubtitleStyle> = subtitleStyleStore.observeStyle()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SubtitleStyle())
 
     // Auto-play countdown
     private val _countdownSeconds = MutableStateFlow<Int?>(null)
@@ -121,7 +143,7 @@ class PlayerViewModel @Inject constructor(
         } else {
             startStream()
         }
-        if (currentImdbId.isNotBlank()) loadSubtitles(currentImdbId)
+        if (currentImdbId.isNotBlank()) loadSubtitles()
         viewModelScope.launch {
             kodiPrefsStore.observeAddress().collect { addr ->
                 _uiState.update { it.copy(kodiAddress = addr) }
@@ -238,38 +260,39 @@ class PlayerViewModel @Inject constructor(
         _uiState.update { it.copy(streamUrl = uriString) }
     }
 
-    private fun loadSubtitles(id: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingSubtitles = true) }
-            val results = subtitleService.searchSubtitles(id)
-            _uiState.update { it.copy(subtitles = results, isLoadingSubtitles = false) }
-        }
+    private fun loadSubtitles() {
+        subtitleSession.load(currentImdbId, currentSeason, currentEpisode)
     }
 
     fun selectSubtitle(subtitle: Subtitle?) {
-        _uiState.update { it.copy(selectedSubtitle = subtitle, showSubtitlePicker = false, subtitleUrl = null) }
-        if (subtitle == null) return
-        viewModelScope.launch {
-            val url = subtitleService.getDownloadUrl(subtitle.fileId)
-            _uiState.update { it.copy(subtitleUrl = url) }
-        }
+        subtitleSession.select(subtitle)
+        _uiState.update { it.copy(showSubtitlePicker = false) }
     }
 
     fun loadCustomSubtitle(uri: android.net.Uri) {
-        _uiState.update {
-            it.copy(
-                subtitleUrl = uri.toString(),
-                selectedSubtitle = Subtitle(
-                    language = "Custom",
-                    fileName = "custom.srt",
-                    downloadUrl = uri.toString(),
-                    fileId = 0,
-                    label = "Custom",
-                ),
-                showSubtitlePicker = false,
-            )
-        }
+        val subtitle = Subtitle(
+            language = "Custom",
+            fileName = "custom.srt",
+            downloadUrl = uri.toString(),
+            fileId = 0,
+            label = "Custom",
+        )
+        subtitleSession.selectFile(subtitle) { displayName(uri) }
+        _uiState.update { it.copy(showSubtitlePicker = false) }
     }
+
+    /** File name of a picked document; its URI often has no extension to tell the format from. */
+    private suspend fun displayName(uri: android.net.Uri): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            context.contentResolver
+                .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+        }.getOrNull()
+    }
+
+    fun onTextTrackChosenInPlayer() = subtitleSession.onTrackChosenInPlayer()
+
+    fun dismissSubtitleError() = subtitleSession.dismissError()
 
     fun toggleSubtitlePicker() {
         _uiState.update { it.copy(showSubtitlePicker = !it.showSubtitlePicker) }
@@ -418,8 +441,7 @@ class PlayerViewModel @Inject constructor(
         currentSeason = next.season
         currentEpisode = next.episode
         currentContentType = next.contentType
-        _uiState.update { it.copy(selectedSubtitle = null, subtitleUrl = null) }
-        loadSubtitles(next.imdbId)
+        loadSubtitles()
         val torrent = Torrent(
             url = next.magnet,
             magnet = next.magnet,
