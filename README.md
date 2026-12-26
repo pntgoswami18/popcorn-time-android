@@ -35,7 +35,7 @@ A native Android client for Popcorn Time — stream movies, TV series and anime 
 - **Brightness control** — in-player slider; restored to system brightness on exit
 - **Audio track picker** — bottom sheet listing all tracks from the media container
 - **Custom subtitle import** — load any local `.srt` file via the file picker
-- **Subtitle styling** — font size, color, background opacity, and edge type
+- **Subtitle styling** — font, size, bold, color, background, and edge type, with a live preview
 - **Local file playback** — open `.mp4`, `.mkv`, `.avi`, and other video files directly from device storage
 
 ### Personal Library
@@ -43,8 +43,8 @@ A native Android client for Popcorn Time — stream movies, TV series and anime 
 - **Watchlist** — playlist icon to queue content for later
 - **Watched history** — auto-populated from player, or mark manually
 - **Bulk mark watched** — mark an entire series as watched in one tap from the show detail screen
-- **Parental controls** — age-rating filter (G / PG / PG-13 / R) applied across movie and show browsers
-- **Hide watched** — option to hide or fade already-watched titles in the browser
+- **Parental controls** — age-rating limit for movies (G / PG / PG-13 / R / NC-17); movies with no rating are hidden while it is on. Series and anime carry no age rating, so they are not filtered
+- **Hide watched** — show, fade or hide already-watched titles, separately for movies and series
 - All three lists persisted locally in Room
 
 ### Trakt.tv Sync
@@ -56,7 +56,7 @@ A native Android client for Popcorn Time — stream movies, TV series and anime 
 
 ### Downloads & Torrent
 - **Offline download mode** — save any title to device storage for later playback
-- **Download manager** — track progress, resume, cancel, and delete downloads from Settings
+- **Download manager** — track progress, cancel, and delete downloads from Settings; downloads continue in the background
 - **Speed limits** — configurable max download / upload speeds in Torrent Settings
 - **Seeding ratio** — stop seeding automatically when the configured ratio is reached
 - **Cache management** — clear torrent temp files from Settings
@@ -193,7 +193,7 @@ https://yts.bz/
 
 ### Subtitles
 - [OpenSubtitles REST API v3](https://opensubtitles.stoplight.io/docs/opensubtitles-api)
-- Subtitle search by IMDB ID; download via authenticated POST `/download`
+- Subtitle search by IMDB ID, plus season and episode for series; download via authenticated POST `/download`
 - **Optional auth** — sign in with an OpenSubtitles account (Library → CC icon) to unlock higher download quotas and per-language preferences
 
 ### Additional Torrent Sources (Jackett / Prowlarr)
