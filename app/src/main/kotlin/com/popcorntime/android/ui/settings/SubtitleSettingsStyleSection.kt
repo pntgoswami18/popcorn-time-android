@@ -1,17 +1,26 @@
 package com.popcorntime.android.ui.settings
 
+import android.content.Context
 import android.util.TypedValue
+import android.view.accessibility.CaptioningManager
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -59,7 +68,8 @@ private const val PREVIEW_TEXT_SIZE_SP = 20f
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SubtitleStyleSection(style: SubtitleStyle, onChange: (SubtitleStyle) -> Unit) {
+internal fun SubtitleStyleSection(saved: SubtitleStyle?, onChange: (SubtitleStyle) -> Unit) {
+    val style = saved ?: SubtitleStyle()
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -69,28 +79,48 @@ internal fun SubtitleStyleSection(style: SubtitleStyle, onChange: (SubtitleStyle
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
         )
-        SubtitlePreview(style)
-        Text(
-            stringResource(R.string.subtitle_style_size, (style.fontSizeMultiplier * 100).roundToInt()),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Slider(
-            value = style.fontSizeMultiplier,
-            onValueChange = { onChange(style.copy(fontSizeMultiplier = it)) },
-            valueRange = 0.5f..2f,
-            steps = 5, // 25% apart
-        )
-        ChipGroup(R.string.subtitle_style_font, FONTS, style.font) { onChange(style.copy(font = it)) }
+        SubtitlePreview(saved)
+        if (saved == null) {
+            Text(
+                stringResource(R.string.subtitle_style_system),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        // Buttons rather than a slider, which ignores the D-pad on TVs.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (saved == null) stringResource(R.string.subtitle_style_size_system)
+                else stringResource(R.string.subtitle_style_size, (saved.fontSizeMultiplier * 100).roundToInt()),
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            // Not disabled at the limits: a disabled button would lose the D-pad focus.
+            FilledTonalIconButton(
+                onClick = { onChange(style.copy(fontSizeMultiplier = stepFontSize(style.fontSizeMultiplier, -1))) },
+            ) {
+                Icon(Icons.Default.Remove, stringResource(R.string.subtitle_style_size_decrease))
+            }
+            Spacer(Modifier.width(8.dp))
+            FilledTonalIconButton(
+                onClick = { onChange(style.copy(fontSizeMultiplier = stepFontSize(style.fontSizeMultiplier, 1))) },
+            ) {
+                Icon(Icons.Default.Add, stringResource(R.string.subtitle_style_size_increase))
+            }
+        }
+        ChipGroup(R.string.subtitle_style_font, FONTS, saved?.font) { onChange(style.copy(font = it)) }
         FilterChip(
             selected = style.bold,
             onClick = { onChange(style.copy(bold = !style.bold)) },
             label = { Text(stringResource(R.string.subtitle_style_bold), fontWeight = FontWeight.Bold) },
         )
-        ChipGroup(R.string.subtitle_style_edge, EDGES, style.edge) { onChange(style.copy(edge = it)) }
-        ChipGroup(R.string.subtitle_style_color, TEXT_COLORS, style.fontColor) {
+        ChipGroup(R.string.subtitle_style_edge, EDGES, saved?.edge) { onChange(style.copy(edge = it)) }
+        ChipGroup(R.string.subtitle_style_color, TEXT_COLORS, saved?.fontColor) {
             onChange(style.copy(fontColor = it))
         }
-        ChipGroup(R.string.subtitle_style_background, BACKGROUNDS, style.backgroundColor) {
+        ChipGroup(R.string.subtitle_style_background, BACKGROUNDS, saved?.backgroundColor) {
             onChange(style.copy(backgroundColor = it))
         }
     }
@@ -99,7 +129,7 @@ internal fun SubtitleStyleSection(style: SubtitleStyle, onChange: (SubtitleStyle
 /** Uses the player's own subtitle view, so it looks the same as during playback. */
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun SubtitlePreview(style: SubtitleStyle) {
+private fun SubtitlePreview(style: SubtitleStyle?) {
     val sample = stringResource(R.string.subtitle_style_preview)
     AndroidView(
         factory = { context -> SubtitleView(context) },
@@ -107,7 +137,7 @@ private fun SubtitlePreview(style: SubtitleStyle) {
             view.applyStyle(style)
             view.setFixedTextSize(
                 TypedValue.COMPLEX_UNIT_SP,
-                PREVIEW_TEXT_SIZE_SP * style.fontSizeMultiplier,
+                PREVIEW_TEXT_SIZE_SP * (style?.fontSizeMultiplier ?: view.context.systemCaptionScale()),
             )
             view.setCues(listOf(Cue.Builder().setText(sample).build()))
         },
@@ -119,12 +149,20 @@ private fun SubtitlePreview(style: SubtitleStyle) {
     )
 }
 
+/** As used by [SubtitleView.setUserDefaultTextSize], which is too small for the preview. */
+private fun Context.systemCaptionScale(): Float =
+    getSystemService(CaptioningManager::class.java)?.takeIf { it.isEnabled }?.fontScale ?: 1f
+
+/** The next size up or down in steps of 25%. */
+internal fun stepFontSize(current: Float, direction: Int): Float =
+    (((current / 0.25f).roundToInt() + direction) * 0.25f).coerceIn(0.5f, 2f)
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun <T> ChipGroup(
     @StringRes title: Int,
     options: List<Pair<T, Int>>,
-    selected: T,
+    selected: T?,
     onSelect: (T) -> Unit,
 ) {
     Column {

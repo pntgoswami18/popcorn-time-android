@@ -58,7 +58,10 @@ data class PlayerUiState(
     val dlnaRenderers: List<DlnaRenderer> = emptyList(),
     val kodiAddress: Pair<String, Int> = Pair("", 8080),
     val error: String? = null,
+    /** The local file being played, or null when playing the torrent stream. */
     val streamUrl: String? = null,
+    /** Changes when another item starts. Torrent streams all have the same URL, so that can't tell. */
+    val itemKey: Int = 0,
 )
 
 @HiltViewModel
@@ -112,8 +115,8 @@ class PlayerViewModel @Inject constructor(
     )
     val subtitleState: StateFlow<SubtitleSessionState> = subtitleSession.state
 
-    val subtitleStyle: StateFlow<SubtitleStyle> = subtitleStyleStore.observeStyle()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SubtitleStyle())
+    val subtitleStyle: StateFlow<SubtitleStyle?> = subtitleStyleStore.observeStyle()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     // Auto-play countdown
     private val _countdownSeconds = MutableStateFlow<Int?>(null)
@@ -297,7 +300,7 @@ class PlayerViewModel @Inject constructor(
         }.getOrNull()
     }
 
-    fun onTextTrackChosenInPlayer() = subtitleSession.onTrackChosenInPlayer()
+    fun onTextTrackChosenInPlayer(choice: TextTrackChoice) = subtitleSession.onTrackChosenInPlayer(choice)
 
     fun dismissSubtitleError() = subtitleSession.dismissError()
 
@@ -317,7 +320,7 @@ class PlayerViewModel @Inject constructor(
      * to a local file, that is a background download.
      */
     private fun castableStreamUrl(): String? {
-        if (localUri != null) {
+        if (_uiState.value.streamUrl != null) { // not localUri: the queue may have moved on
             // The stream server only serves torrents.
             Toast.makeText(context, R.string.player_cast_local_unsupported, Toast.LENGTH_LONG).show()
             return null
@@ -478,6 +481,10 @@ class PlayerViewModel @Inject constructor(
             hash = "",
         )
         torrentOwner = torrentSession.startStream(torrent, next.title)
+        // Only now has the stream state left the previous item's Ready, so the UI can't load the
+        // old file for the new key. The position would otherwise be saved for the new item.
+        _uiState.update { it.copy(itemKey = it.itemKey + 1, streamUrl = null, error = null) }
+        playbackController.updatePosition(0L, 0L, false)
         resumePositionAfterReady()
     }
 

@@ -39,7 +39,9 @@ class SubtitleStyleStore @Inject constructor(
     private val BOLD = booleanPreferencesKey("bold")
     private val EDGE_TYPE = stringPreferencesKey("edge_type")
 
-    fun observeStyle(): Flow<SubtitleStyle> = prefs.data.map { p ->
+    /** The saved style, or null when the user never changed it: the system's caption style applies. */
+    fun observeStyle(): Flow<SubtitleStyle?> = prefs.data.map { p ->
+        if (p.asMap().isEmpty()) return@map null
         SubtitleStyle(
             fontSizeMultiplier = p[FONT_SIZE_MULTIPLIER] ?: 1f,
             fontColor = p[FONT_COLOR] ?: android.graphics.Color.WHITE,

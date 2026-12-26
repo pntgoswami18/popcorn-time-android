@@ -25,6 +25,10 @@
     <string name="subtitle_style_title">Subtitle appearance</string>
     <string name="subtitle_style_preview">This is how subtitles will look</string>
     <string name="subtitle_style_size">Size: %1$d%%</string>
+    <string name="subtitle_style_size_system">Size: device default</string>
+    <string name="subtitle_style_size_decrease">Smaller subtitles</string>
+    <string name="subtitle_style_size_increase">Larger subtitles</string>
+    <string name="subtitle_style_system">Using your device\'s caption settings until you change something here.</string>
     <string name="subtitle_style_font">Font</string>
     <string name="subtitle_style_bold">Bold</string>
     <string name="subtitle_style_edge">Edge</string>
