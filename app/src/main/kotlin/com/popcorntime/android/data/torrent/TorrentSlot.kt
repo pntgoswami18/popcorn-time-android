@@ -33,7 +33,11 @@ interface TorrentRunner {
  * state caused by a new owner is therefore guaranteed to also see that new owner in [owner],
  * even if the intermediate Idle state was conflated away.
  */
-class TorrentSlot(private val runner: TorrentRunner) {
+class TorrentSlot(
+    private val runner: TorrentRunner,
+    /** Called when a stream takes the slot from a download, which is lost. Runs under the lock. */
+    private val onDownloadPreempted: (TorrentOwner) -> Unit = {},
+) {
 
     private val lock = Any()
     private var lastId = 0L
@@ -47,6 +51,7 @@ class TorrentSlot(private val runner: TorrentRunner) {
         torrent: Torrent,
         saveDir: File? = null,
     ): TorrentOwner = synchronized(lock) {
+        val previous = _owner.value
         val next = TorrentOwner(++lastId, kind, title)
         _owner.value = next
         try {
@@ -55,6 +60,7 @@ class TorrentSlot(private val runner: TorrentRunner) {
             _owner.value = null
             throw e
         }
+        if (kind == TorrentKind.STREAM && previous?.kind == TorrentKind.DOWNLOAD) onDownloadPreempted(previous)
         next
     }
 

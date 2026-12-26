@@ -11,6 +11,10 @@
     <string name="torrent_notification_progress">%1$s · %2$d%% · %3$s/s</string>
     <string name="torrent_notification_action_stop">Stop</string>
     <string name="torrent_stream_stopped">Stream stopped from the notification</string>
+    <!-- 1: title of the download that was stopped -->
+    <string name="torrent_download_replaced">Download of \"%1$s\" was stopped to play this video</string>
+    <!-- Player -->
+    <string name="player_cast_local_unsupported">Casting downloaded or local files isn\'t supported yet</string>
     <!-- Show detail -->
     <string name="show_detail_up_next">Up next · Season %1$d</string>
     <string name="show_detail_last_watched">Last watched · Season %1$d</string>

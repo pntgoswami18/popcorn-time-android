@@ -2,10 +2,12 @@ package com.popcorntime.android.ui.player
 
 import android.content.Context
 import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.ui.AspectRatioFrameLayout
+import com.popcorntime.android.R
 import com.popcorntime.android.data.cast.CastManager
 import com.popcorntime.android.data.cast.DlnaRenderer
 import com.popcorntime.android.data.cast.KodiPrefsStore
@@ -139,7 +141,7 @@ class PlayerViewModel @Inject constructor(
         if (localUri != null) {
             _uiState.update { it.copy(streamUrl = localUri) }
         } else if (imdbId.isBlank()) {
-            torrentEngine.setError("Missing content identifier")
+            showError("Missing content identifier")
         } else {
             startStream()
         }
@@ -176,6 +178,11 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    /** For errors of this player only; the engine may be busy with someone else's torrent. */
+    private fun showError(message: String) {
+        _uiState.update { it.copy(error = message) }
+    }
+
     private fun startStream() {
         val movie = MovieCache.get(currentImdbId)
         if (movie != null) {
@@ -183,7 +190,7 @@ class PlayerViewModel @Inject constructor(
             val torrent = movie.torrents[currentQuality]
                 ?: movie.torrents.values.maxByOrNull { it.seeds }
                 ?: run {
-                    torrentEngine.setError("No torrent found for quality: $currentQuality")
+                    showError("No torrent found for quality: $currentQuality")
                     return
                 }
             torrentOwner = torrentSession.startStream(torrent, movie.title)
@@ -193,18 +200,18 @@ class PlayerViewModel @Inject constructor(
 
         val show = ShowCache.get(currentImdbId)
         if (show == null) {
-            torrentEngine.setError("Content not found in cache")
+            showError("Content not found in cache")
             return
         }
         currentContentType = if (contentTypeStr == "anime") LibraryContentType.ANIME else LibraryContentType.SHOW
         val ep = show.episodes.firstOrNull { it.season == currentSeason && it.episode == currentEpisode }
         if (ep == null) {
-            torrentEngine.setError("Episode S${currentSeason}E${currentEpisode} not found")
+            showError("Episode S${currentSeason}E${currentEpisode} not found")
             return
         }
         val episodeTorrent = ep.torrents[currentQuality] ?: ep.torrents.values.firstOrNull()
         if (episodeTorrent == null) {
-            torrentEngine.setError("No torrent for this episode")
+            showError("No torrent for this episode")
             return
         }
         val torrent = Torrent(
@@ -305,8 +312,22 @@ class PlayerViewModel @Inject constructor(
         else castManager.dlnaDiscovery.stopDiscovery()
     }
 
+    /**
+     * The stream this player started, once it is ready. The engine's stream is not enough: next
+     * to a local file, that is a background download.
+     */
+    private fun castableStreamUrl(): String? {
+        if (localUri != null) {
+            // The stream server only serves torrents.
+            Toast.makeText(context, R.string.player_cast_local_unsupported, Toast.LENGTH_LONG).show()
+            return null
+        }
+        val owner = torrentOwner ?: return null
+        return torrentSession.ifOwnedBy(owner) { (streamState.value as? StreamState.Ready)?.streamUrl }
+    }
+
     fun castToChromecast() {
-        val streamUrl = (streamState.value as? StreamState.Ready)?.streamUrl ?: return
+        val streamUrl = castableStreamUrl() ?: return
         val title = MovieCache.get(currentImdbId)?.title
             ?: ShowCache.get(currentImdbId)?.title
             ?: currentImdbId
@@ -315,20 +336,20 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun castToExternalPlayer() {
-        val streamUrl = (streamState.value as? StreamState.Ready)?.streamUrl ?: return
+        val streamUrl = castableStreamUrl() ?: return
         castManager.castToExternalPlayer(streamUrl)
         _uiState.update { it.copy(showCastSheet = false) }
     }
 
     fun castToKodi(host: String, port: Int) {
-        val streamUrl = (streamState.value as? StreamState.Ready)?.streamUrl ?: return
+        val streamUrl = castableStreamUrl() ?: return
         viewModelScope.launch { kodiPrefsStore.saveAddress(host, port) }
         castManager.castToKodi(streamUrl, host, port)
         _uiState.update { it.copy(showCastSheet = false) }
     }
 
     fun castToDlna(renderer: DlnaRenderer) {
-        val streamUrl = (streamState.value as? StreamState.Ready)?.streamUrl ?: return
+        val streamUrl = castableStreamUrl() ?: return
         castManager.castToDlna(streamUrl, renderer)
         _uiState.update { it.copy(showCastSheet = false) }
     }
@@ -433,7 +454,7 @@ class PlayerViewModel @Inject constructor(
 
     private fun advanceToItem(next: com.popcorntime.android.data.remote.QueueItem) {
         if (next.magnet.isBlank()) {
-            _uiState.update { it.copy(error = "Queue item has no playable URL") }
+            showError("Queue item has no playable URL")
             return
         }
         currentImdbId = next.imdbId
@@ -503,6 +524,7 @@ class PlayerViewModel @Inject constructor(
         positionSaveJob?.cancel()
         resumeJob?.cancel()
         countdownJob?.cancel()
+        torrentOwner?.let { torrentSession.release(it) }
         castManager.chromeCaster.unregisterSessionListener()
         castManager.dlnaDiscovery.stopDiscovery()
         castManager.disconnect()

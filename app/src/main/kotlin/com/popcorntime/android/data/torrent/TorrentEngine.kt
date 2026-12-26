@@ -1,28 +1,29 @@
 package com.popcorntime.android.data.torrent
 
+import android.system.OsConstants
 import com.popcorntime.android.domain.model.StreamState
 import com.popcorntime.android.domain.model.Torrent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.libtorrent4j.AddTorrentParams
 import org.libtorrent4j.AlertListener
+import org.libtorrent4j.ErrorCode
 import org.libtorrent4j.Priority
 import org.libtorrent4j.SessionManager
 import org.libtorrent4j.TorrentHandle
 import org.libtorrent4j.swig.settings_pack
 import org.libtorrent4j.alerts.Alert
 import org.libtorrent4j.alerts.AlertType
+import org.libtorrent4j.alerts.FileErrorAlert
 import org.libtorrent4j.alerts.MetadataReceivedAlert
-import org.libtorrent4j.alerts.PieceFinishedAlert
 import org.libtorrent4j.alerts.TorrentErrorAlert
-import org.libtorrent4j.swig.torrent_flags_t
+import org.libtorrent4j.swig.add_torrent_params
+import org.libtorrent4j.swig.error_code
 import timber.log.Timber
 import java.io.File
 import javax.inject.Inject
@@ -38,14 +39,13 @@ import javax.inject.Singleton
  *
  * Thread-safety note
  * ──────────────────
- * [currentHandle] is accessed from two contexts:
- *   • The monitor coroutine (Dispatchers.IO)
- *   • The libtorrent alert thread (AlertListener.alert)
- *   • The main thread (stopCurrent / startStream)
+ * The torrent is touched from the monitor coroutine (Dispatchers.IO), the libtorrent alert
+ * thread and whichever thread starts or stops it. [TorrentRunState] holds everything they
+ * share behind one lock, and refuses writes on behalf of a torrent that has been replaced.
  *
- * The guard strategy is:
- *   1. In stopCurrent(), null [currentHandle] BEFORE calling session.remove() so the
- *      monitor loop sees null the next time it checks, even if it is currently mid-loop.
+ *   1. Code holding that lock may call into the session: libtorrent's own network thread
+ *      never waits for Java, so this cannot deadlock. The monitor's polling and file calls
+ *      stay outside the lock, so a stop does not have to wait for them.
  *   2. Check handle.isValid before every libtorrent call.
  *   3. Wrap every handle call in runCatching so a race-window INVALID_TORRENT_HANDLE
  *      (libtorrent error 20) surfaces as a warning, not a crash.
@@ -58,21 +58,15 @@ class TorrentEngine @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val session = SessionManager()
 
-    private val _state = MutableStateFlow<StreamState>(StreamState.Idle)
-    val state: StateFlow<StreamState> = _state.asStateFlow()
+    private val run = TorrentRunState<TorrentHandle>()
+    val state: StateFlow<StreamState> = run.state
+    val downloadedBytes: StateFlow<Long> = run.downloadedBytes
+    val totalBytes: StateFlow<Long> = run.totalBytes
 
-    private val _downloadedBytes = MutableStateFlow(0L)
-    private val _totalBytes = MutableStateFlow(0L)
-    val downloadedBytes: StateFlow<Long> = _downloadedBytes.asStateFlow()
-    val totalBytes: StateFlow<Long> = _totalBytes.asStateFlow()
-
-    private val currentHandleRef = java.util.concurrent.atomic.AtomicReference<TorrentHandle?>(null)
     private var monitorJob: kotlinx.coroutines.Job? = null
 
     // 0.5 % lets ExoPlayer begin decoding quickly; sequential mode ensures in-order delivery.
     private val BUFFER_THRESHOLD = 0.005f
-
-    init { startSession() }
 
     private fun startSession() {
         session.start()
@@ -83,55 +77,51 @@ class TorrentEngine @Inject constructor(
     // ── Public API ────────────────────────────────────────────────────────────
 
     fun startStream(torrent: Torrent, saveDir: File = cacheDir) {
-        stopCurrent()
-        _state.value = StreamState.Buffering(0f, 0L, 0L, 0, 0)
+        val generation = replaceRun(StreamState.Buffering(0f, 0L, 0L, 0, 0))
 
         monitorJob = scope.launch {
             try {
-                val uri = torrent.magnet.ifBlank { torrent.url }
-                session.download(uri, saveDir, torrent_flags_t.from_int(0))
-                monitorProgress()
+                val params = magnetParams(torrent.magnet.ifBlank { torrent.url }, saveDir)
+                val handle = run.attach(generation) { addTorrent(params) } ?: return@launch
+                monitorProgress(generation, handle)
+            } catch (e: CancellationException) {
+                throw e // stopped or replaced, which is not an error
             } catch (e: Exception) {
                 Timber.e(e, "TorrentEngine: failed to start stream")
-                _state.value = StreamState.Error(e.message ?: "Unknown torrent error")
+                run.update(generation) { StreamState.Error(e.message ?: "Unknown torrent error") }
             }
         }
     }
 
-    fun setError(message: String) {
-        _state.value = StreamState.Error(message)
+    fun setError(message: String) = run.setError(message)
+
+    /** Stops the current torrent, if any. */
+    fun stopCurrent() {
+        replaceRun(StreamState.Idle)
     }
 
-    /**
-     * Stops the current torrent cleanly.
-     *
-     * Order matters:
-     *  1. Cancel the monitor coroutine first (cooperative — it will stop at next delay).
-     *  2. Null [currentHandle] BEFORE session.remove() so any in-flight loop iteration
-     *     that resumes after its delay finds null and exits cleanly.
-     *  3. Remove the torrent from the session.
-     *  4. Remove anything else still in the session. [currentHandleRef] is only set once
-     *     metadata arrives, so a magnet stopped before that has no cached handle; left
-     *     behind, [resolveHandle] would pick it up as the next stream's torrent.
-     */
-    fun stopCurrent() {
+    /** Removes the current torrent and returns the generation of whatever comes next. */
+    private fun replaceRun(initial: StreamState): Long {
         monitorJob?.cancel()
         monitorJob = null
-        val handle = currentHandleRef.getAndSet(null) // null BEFORE session.remove()
-        handle?.let { runCatching { session.remove(it) } }
-        removeLeftoverTorrents()
-        streamServer.stop()
-        _state.value = StreamState.Idle
+        return run.begin(initial) { previous ->
+            previous?.let { handle -> runCatching { session.remove(handle) } }
+            streamServer.stop()
+        }
     }
 
-    private fun removeLeftoverTorrents() {
-        runCatching {
-            val list = session.swig().get_torrents()
-            for (i in 0 until list.size) {
-                val leftover = TorrentHandle(list.get(i))
-                if (safeIsValid(leftover)) runCatching { session.remove(leftover) }
-            }
-        }.onFailure { Timber.w(it, "TorrentEngine: failed to clear leftover torrents") }
+    private fun magnetParams(uri: String, saveDir: File): add_torrent_params =
+        AddTorrentParams.parseMagnetUri(uri).swig().apply { save_path = saveDir.absolutePath }
+
+    /**
+     * Unlike SessionManager.download(), which adds the torrent in the background, this returns
+     * its handle straight away, even though a magnet has no metadata yet.
+     */
+    private fun addTorrent(params: add_torrent_params): TorrentHandle {
+        val error = error_code()
+        val handle = session.swig().add_torrent(params, error)
+        check(error.value() == 0) { error.message() }
+        return TorrentHandle(handle)
     }
 
     fun applySpeedLimits(downloadKbps: Int, uploadKbps: Int) {
@@ -153,34 +143,18 @@ class TorrentEngine @Inject constructor(
 
     /** Returns the absolute path of the largest video file in the current torrent, or null. */
     fun getVideoFilePath(): String? {
-        val handle = currentHandleRef.get() ?: return null
+        val handle = run.currentHandle() ?: return null
         return findVideoFile(handle)?.absolutePath
     }
 
     // ── Internal monitor loop ─────────────────────────────────────────────────
 
-    private suspend fun monitorProgress() {
-        while (coroutineContext.isActive) {
-            val handle = resolveHandle()
-
-            if (handle == null || !safeIsValid(handle)) {
-                // No torrent yet, or handle was just invalidated — wait and retry.
-                currentHandleRef.set(null)
-                delay(500)
-                continue
-            }
-
-            // Only refresh if we haven't been stopped
-            if (currentHandleRef.get() != null) {
-                currentHandleRef.set(handle)
-            }
-
-            // Wrap every handle call: a race between stopCurrent() and this loop
-            // can still produce an INVALID_TORRENT_HANDLE even after isValid() == true.
-            val status = runCatching { handle.status() }.getOrNull()
+    private suspend fun monitorProgress(generation: Long, handle: TorrentHandle) {
+        while (run.isCurrent(generation)) {
+            // A stop can invalidate the handle at any point, even after isValid() == true.
+            val status = if (safeIsValid(handle)) runCatching { handle.status() }.getOrNull() else null
             if (status == null) {
-                Timber.w("TorrentEngine: handle invalidated during status poll, retrying")
-                currentHandleRef.set(null)
+                Timber.w("TorrentEngine: handle invalid during status poll, retrying")
                 delay(500)
                 continue
             }
@@ -190,41 +164,32 @@ class TorrentEngine @Inject constructor(
             val ulSpeed  = status.uploadRate().toLong()
             val seeds    = status.numSeeds()
             val peers    = status.numPeers()
-            _downloadedBytes.value = runCatching { status.totalWantedDone() }.getOrDefault(0L)
-            _totalBytes.value = runCatching { status.totalWanted() }.getOrDefault(0L)
+            run.updateBytes(
+                generation,
+                downloaded = runCatching { status.totalWantedDone() }.getOrDefault(0L),
+                total = runCatching { status.totalWanted() }.getOrDefault(0L),
+            )
 
-            when (_state.value) {
-                is StreamState.Buffering -> {
-                    _state.value = StreamState.Buffering(progress, dlSpeed, ulSpeed, seeds, peers)
-                    if (progress >= BUFFER_THRESHOLD) {
-                        val videoFile = findVideoFile(handle)
-                        if (videoFile == null) { delay(1000); continue }
-                        val streamUrl = streamServer.start(videoFile)
-                        _state.value = StreamState.Ready(streamUrl, dlSpeed, ulSpeed, seeds, peers, progress)
-                    }
-                }
-                is StreamState.Ready -> {
-                    _state.value = (_state.value as StreamState.Ready).copy(
+            val buffered = state.value is StreamState.Buffering && progress >= BUFFER_THRESHOLD
+            val videoFile = if (buffered) findVideoFile(handle) else null
+            run.update(generation) { current ->
+                when {
+                    current is StreamState.Buffering && videoFile != null ->
+                        StreamState.Ready(streamServer.start(videoFile), dlSpeed, ulSpeed, seeds, peers, progress)
+                    current is StreamState.Buffering ->
+                        StreamState.Buffering(progress, dlSpeed, ulSpeed, seeds, peers)
+                    current is StreamState.Ready -> current.copy(
                         downloadSpeed = dlSpeed,
                         uploadSpeed   = ulSpeed,
                         seeds         = seeds,
                         peers         = peers,
                         progress      = progress,
                     )
+                    else -> current
                 }
-                else -> {}
             }
             delay(1000)
         }
-    }
-
-    /** Returns the cached handle, or the first one from the swig session list. */
-    private fun resolveHandle(): TorrentHandle? {
-        currentHandleRef.get()?.let { return it }
-        return runCatching {
-            val list = session.swig().get_torrents()
-            if (list.size > 0) TorrentHandle(list.get(0)) else null
-        }.getOrNull()
     }
 
     /** isValid() itself can throw if the internal pointer is already freed. */
@@ -255,27 +220,36 @@ class TorrentEngine @Inject constructor(
     private val torrentListener = object : AlertListener {
         override fun types() = intArrayOf(
             AlertType.METADATA_RECEIVED.swig(),
-            AlertType.PIECE_FINISHED.swig(),
             AlertType.TORRENT_ERROR.swig(),
+            AlertType.FILE_ERROR.swig(),
         )
 
         override fun alert(alert: Alert<*>) {
             when (alert) {
                 is MetadataReceivedAlert -> {
                     val h = alert.handle()
-                    if (safeIsValid(h)) {
-                        currentHandleRef.compareAndSet(null, h)
+                    if (h == run.currentHandle() && safeIsValid(h)) {
                         runCatching { val inf = h.torrentFile(); if (inf != null) h.setSequentialRange(0, inf.numPieces() - 1) }
                         Timber.d("TorrentEngine: metadata received — ${runCatching { h.name }.getOrDefault("?")}")
                     }
                 }
-                is PieceFinishedAlert -> { /* progress polled in monitorProgress */ }
-                is TorrentErrorAlert -> {
-                    val msg = alert.error().message
-                    Timber.e("TorrentEngine: torrent error — $msg")
-                    _state.value = StreamState.Error(msg ?: "Unknown torrent error")
-                }
+                is TorrentErrorAlert -> fail(alert.handle(), alert.error())
+                // A full disk is only reported this way: libtorrent stops downloading but does
+                // not put the torrent in an error state. Running out of memory is the one file
+                // error it recovers from by itself.
+                is FileErrorAlert ->
+                    if (alert.error().value != OsConstants.ENOMEM) fail(alert.handle(), alert.error())
             }
         }
+
+        private fun fail(handle: TorrentHandle, error: ErrorCode) {
+            val message = error.message ?: "Unknown torrent error"
+            val current = run.failTorrent(handle, message)
+            Timber.e("TorrentEngine: torrent error — $message${if (current) "" else " (old torrent, ignored)"}")
+        }
     }
+
+    // Must stay below torrentListener: properties are initialized in order, and addListener()
+    // silently ignores the null it would get from any earlier position.
+    init { startSession() }
 }
