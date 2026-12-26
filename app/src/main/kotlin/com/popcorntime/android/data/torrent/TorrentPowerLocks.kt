@@ -3,6 +3,28 @@ package com.popcorntime.android.data.torrent
 import android.content.Context
 import android.net.wifi.WifiManager
 import android.os.PowerManager
+import com.popcorntime.android.domain.model.StreamState
+
+/**
+ * Whether the current torrent still needs the device kept awake. A download always does. A
+ * stream does until it is complete, except while the user has paused it. While casting it
+ * always does, since the other device plays from this one.
+ *
+ * [isPaused] must mean paused by the user, not merely waiting for data: that is exactly when
+ * the torrent has to keep going.
+ */
+internal fun needsPowerLocks(
+    owner: TorrentOwner?,
+    state: StreamState,
+    downloadedBytes: Long,
+    totalBytes: Long,
+    isPaused: Boolean,
+    isCasting: Boolean,
+): Boolean = when {
+    owner == null || state is StreamState.Error -> false
+    owner.kind == TorrentKind.DOWNLOAD || isCasting || state !is StreamState.Ready -> true
+    else -> !isPaused && (totalBytes <= 0L || downloadedBytes < totalBytes)
+}
 
 /**
  * Keeps the CPU and Wi-Fi awake while a torrent runs with the screen off. A foreground

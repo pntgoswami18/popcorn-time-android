@@ -128,6 +128,9 @@ fun PlayerScreen(
                     resizeMode = resizeMode,
                 )
             }
+        } else if (uiState.error != null) {
+            // This player started nothing, so streamState may describe a background download.
+            ErrorView(uiState.error!!, onBack)
         } else {
             when (val s = streamState) {
                 is StreamState.Idle -> LoadingIndicator()
@@ -347,10 +350,14 @@ private fun ExoPlayerView(
                     player.duration.coerceAtLeast(0),
                     player.isPlaying,
                 )
+                playbackController.setPaused(!player.playWhenReady)
             }
         }
         exoPlayer.addListener(listener)
-        onDispose { exoPlayer.removeListener(listener) }
+        onDispose {
+            exoPlayer.removeListener(listener)
+            playbackController.setPaused(false)
+        }
     }
 
     // Rebuild media item when stream or subtitle changes

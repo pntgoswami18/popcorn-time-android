@@ -2,6 +2,8 @@ package com.popcorntime.android.data.torrent
 
 import android.content.Context
 import android.content.Intent
+import android.widget.Toast
+import androidx.core.content.ContextCompat
 import com.popcorntime.android.R
 import com.popcorntime.android.domain.model.StreamState
 import com.popcorntime.android.domain.model.Torrent
@@ -26,7 +28,7 @@ class TorrentSession @Inject constructor(
     private val torrentEngine: TorrentEngine,
     @ApplicationContext private val context: Context,
 ) {
-    private val slot = TorrentSlot(object : TorrentRunner {
+    private val slot = TorrentSlot(onDownloadPreempted = ::showDownloadStopped, runner = object : TorrentRunner {
         override fun start(torrent: Torrent, saveDir: File?) {
             if (saveDir == null) torrentEngine.startStream(torrent)
             else torrentEngine.startStream(torrent, saveDir)
@@ -60,6 +62,14 @@ class TorrentSession @Inject constructor(
             TorrentKind.DOWNLOAD -> null
         }
         slot.release(current, message)
+    }
+
+    /** A toast, because the user is already on their way to the player by now. */
+    private fun showDownloadStopped(download: TorrentOwner) {
+        val message = context.getString(R.string.torrent_download_replaced, download.title)
+        ContextCompat.getMainExecutor(context).execute {
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun startService() {

@@ -10,7 +10,10 @@ import android.os.IBinder
 import android.text.format.Formatter
 import androidx.core.app.NotificationCompat
 import com.popcorntime.android.R
+import com.popcorntime.android.data.cast.CastManager
 import com.popcorntime.android.data.preferences.TorrentPrefsStore
+import com.popcorntime.android.data.remote.PlaybackController
+import com.popcorntime.android.domain.model.CastState
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import javax.inject.Inject
@@ -39,6 +43,8 @@ class TorrentService : Service() {
     @Inject lateinit var torrentEngine: TorrentEngine
     @Inject lateinit var torrentSession: TorrentSession
     @Inject lateinit var torrentPrefsStore: TorrentPrefsStore
+    @Inject lateinit var playbackController: PlaybackController
+    @Inject lateinit var castManager: CastManager
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var speedLimitJob: Job? = null
@@ -73,7 +79,7 @@ class TorrentService : Service() {
         if (content == null || !inForeground) {
             stopWhenDone()
         } else {
-            powerLocks.acquire()
+            updatePowerLocks()
             applySpeedLimits()
             observeTorrent()
         }
@@ -120,6 +126,16 @@ class TorrentService : Service() {
                 changes.collect { if (currentContent() == null) stopWhenDone() }
             }
             launch {
+                merge(
+                    torrentSession.owner,
+                    torrentSession.state,
+                    torrentEngine.downloadedBytes,
+                    torrentEngine.totalBytes,
+                    playbackController.isPaused,
+                    castManager.castState,
+                ).collect { updatePowerLocks() }
+            }
+            launch {
                 val notificationManager = getSystemService(NotificationManager::class.java)
                 changes.conflate().collect {
                     currentContent()?.let { notificationManager.notify(NOTIFICATION_ID, buildNotification(it)) }
@@ -127,6 +143,18 @@ class TorrentService : Service() {
                 }
             }
         }
+    }
+
+    private fun updatePowerLocks() {
+        val needed = needsPowerLocks(
+            owner = torrentSession.owner.value,
+            state = torrentSession.state.value,
+            downloadedBytes = torrentEngine.downloadedBytes.value,
+            totalBytes = torrentEngine.totalBytes.value,
+            isPaused = playbackController.isPaused.value,
+            isCasting = castManager.castState.value is CastState.Connected,
+        )
+        if (needed) powerLocks.acquire() else powerLocks.release()
     }
 
     /**

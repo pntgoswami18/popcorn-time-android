@@ -44,7 +44,8 @@ class TorrentSlotTest {
         size = 0L, fileSize = "", seeds = 0, peers = 0, hash = "",
     )
     private val runner = FakeRunner()
-    private val slot = TorrentSlot(runner)
+    private val preempted = mutableListOf<TorrentOwner>()
+    private val slot = TorrentSlot(runner, onDownloadPreempted = { preempted += it })
 
     private fun startDownload() = slot.start(TorrentKind.DOWNLOAD, "Download", torrent, File("dir"))
     private fun startStream() = slot.start(TorrentKind.STREAM, "Stream", torrent)
@@ -69,6 +70,19 @@ class TorrentSlotTest {
 
         assertEquals(0, runner.stops)
         assertEquals(stream, slot.owner.value)
+    }
+
+    @Test
+    fun `only a stream replacing a running download is reported`() {
+        startStream()
+        startStream()
+        slot.release(startDownload())
+        startStream()
+        assertEquals(emptyList<TorrentOwner>(), preempted)
+
+        val download = startDownload()
+        startStream()
+        assertEquals(listOf(download), preempted)
     }
 
     @Test
