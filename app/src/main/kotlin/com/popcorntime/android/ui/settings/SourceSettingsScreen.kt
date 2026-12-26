@@ -109,7 +109,8 @@ fun SourceSettingsScreen(
                 Text("Mirror servers (advanced)", style = MaterialTheme.typography.titleMedium)
                 Text(
                     "Popcorn Time mirror domains change often. If movies or shows stop " +
-                        "loading, enter fresh mirror URLs (comma-separated). Blank = use defaults.",
+                        "loading, enter fresh mirror URLs (comma-separated). https:// is " +
+                        "assumed if you leave off the scheme. Blank = use defaults.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -49,13 +49,30 @@ class TorrentSourcePrefs constructor(
         /**
          * Parse a comma- or newline-separated server list into normalised base
          * URLs (each guaranteed to end with '/'). Blank entries are dropped.
-         * Returns an empty list if nothing usable is present.
+         * Entries without a scheme get `https://` prepended ("fusme.link" →
+         * "https://fusme.link/"); entries with a non-http(s) scheme or that
+         * don't parse as a URL with a host are dropped, so a typo can't inject a
+         * malformed base URL into the rotation. Returns an empty list if nothing
+         * usable is present (callers then fall back to the built-in defaults).
          */
         fun parseServers(raw: String): List<String> =
             raw.split(',', '\n')
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
-                .map { if (it.endsWith('/')) it else "$it/" }
+                .mapNotNull { normalizeServerUrl(it) }
+
+        private fun normalizeServerUrl(entry: String): String? {
+            val lower = entry.lowercase()
+            val withScheme = when {
+                lower.startsWith("http://") || lower.startsWith("https://") -> entry
+                "://" in entry -> return null // unsupported scheme (ftp://, …)
+                else -> "https://$entry"
+            }
+            // Must parse as a URL with a real host, else it's junk — drop it.
+            val host = runCatching { java.net.URI(withScheme).host }.getOrNull()
+            if (host.isNullOrBlank()) return null
+            return if (withScheme.endsWith('/')) withScheme else "$withScheme/"
+        }
 
         /** Render a server list back to the comma-separated form the user edits. */
         fun formatServers(servers: List<String>): String = servers.joinToString(", ")
