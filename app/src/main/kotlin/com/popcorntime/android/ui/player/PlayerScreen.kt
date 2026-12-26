@@ -39,6 +39,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
 import com.popcorntime.android.MainActivity
 import com.popcorntime.android.R
 import com.popcorntime.android.data.cast.DlnaRenderer
@@ -46,7 +47,6 @@ import com.popcorntime.android.data.remote.PlaybackCommand
 import com.popcorntime.android.data.remote.PlaybackController
 import com.popcorntime.android.data.subtitles.Subtitle
 import com.popcorntime.android.data.subtitles.SubtitleStyle
-import com.popcorntime.android.data.subtitles.SubtitleStyleStore
 import com.popcorntime.android.domain.model.CastState
 import com.popcorntime.android.domain.model.StreamState
 import com.popcorntime.android.ui.cast.CastBottomSheet
@@ -69,6 +69,7 @@ fun PlayerScreen(
     val streamState by viewModel.streamState.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val subtitleState by viewModel.subtitleState.collectAsStateWithLifecycle()
+    val subtitleStyle by viewModel.subtitleStyle.collectAsStateWithLifecycle()
     val countdownSeconds by viewModel.countdownSeconds.collectAsStateWithLifecycle()
     val resizeMode by viewModel.resizeMode.collectAsStateWithLifecycle()
     val brightness by viewModel.brightness.collectAsStateWithLifecycle()
@@ -121,6 +122,7 @@ fun PlayerScreen(
                 ExoPlayerView(
                     streamUrl = effectiveStreamUrl,
                     subtitle = subtitleState,
+                    subtitleStyle = subtitleStyle,
                     viewModel = viewModel,
                     playbackController = viewModel.playbackController,
                     resizeMode = resizeMode,
@@ -134,6 +136,7 @@ fun PlayerScreen(
                     ExoPlayerView(
                         streamUrl = s.streamUrl,
                         subtitle = subtitleState,
+                        subtitleStyle = subtitleStyle,
                         viewModel = viewModel,
                         playbackController = viewModel.playbackController,
                         resizeMode = resizeMode,
@@ -297,10 +300,10 @@ private fun TrackGroup.isExternalSubtitle(): Boolean =
 private fun ExoPlayerView(
     streamUrl: String,
     subtitle: SubtitleSessionState,
+    subtitleStyle: SubtitleStyle,
     viewModel: PlayerViewModel,
     playbackController: PlaybackController,
     resizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT,
-    subtitleStyleStore: SubtitleStyleStore? = null,
 ) {
     val context = LocalContext.current
     var playbackStarted by remember { mutableStateOf(false) }
@@ -456,6 +459,12 @@ private fun ExoPlayerView(
         },
         update = { playerView ->
             playerView.resizeMode = resizeMode
+            playerView.subtitleView?.apply {
+                applyStyle(subtitleStyle)
+                setFractionalTextSize(
+                    SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * subtitleStyle.fontSizeMultiplier,
+                )
+            }
         },
         modifier = Modifier.fillMaxSize(),
     )

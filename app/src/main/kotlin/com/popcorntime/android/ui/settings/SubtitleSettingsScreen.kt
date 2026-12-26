@@ -170,6 +170,10 @@ fun SubtitleSettingsScreen(
             )
             AutoSelectRow(enabled = state.autoSelect, onChange = viewModel::setAutoSelect)
 
+            // ── Appearance (always visible) ───────────────────────────────────
+            HorizontalDivider()
+            SubtitleStyleSection(style = state.style, onChange = viewModel::setStyle)
+
             Spacer(Modifier.height(16.dp))
         }
     }

@@ -17,6 +17,8 @@ import com.popcorntime.android.data.remote.PlaybackQueue
 import com.popcorntime.android.data.subtitles.OsTokenStore
 import com.popcorntime.android.data.subtitles.Subtitle
 import com.popcorntime.android.data.subtitles.SubtitleService
+import com.popcorntime.android.data.subtitles.SubtitleStyle
+import com.popcorntime.android.data.subtitles.SubtitleStyleStore
 import com.popcorntime.android.data.torrent.TorrentEngine
 import com.popcorntime.android.data.torrent.TorrentService
 import com.popcorntime.android.data.trakt.TraktScrobbleService
@@ -35,10 +37,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -60,6 +64,7 @@ class PlayerViewModel @Inject constructor(
     private val torrentEngine: TorrentEngine,
     private val subtitleService: SubtitleService,
     private val osTokenStore: OsTokenStore,
+    subtitleStyleStore: SubtitleStyleStore,
     private val libraryRepository: LibraryRepository,
     private val castManager: CastManager,
     private val kodiPrefsStore: KodiPrefsStore,
@@ -103,6 +108,9 @@ class PlayerViewModel @Inject constructor(
         },
     )
     val subtitleState: StateFlow<SubtitleSessionState> = subtitleSession.state
+
+    val subtitleStyle: StateFlow<SubtitleStyle> = subtitleStyleStore.observeStyle()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SubtitleStyle())
 
     // Auto-play countdown
     private val _countdownSeconds = MutableStateFlow<Int?>(null)
