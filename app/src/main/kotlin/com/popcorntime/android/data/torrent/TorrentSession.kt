@@ -64,9 +64,15 @@ class TorrentSession @Inject constructor(
         slot.release(current, message)
     }
 
+    /** A failed download leaves the list, so say why. */
+    fun showDownloadFailed(title: String, reason: String) =
+        showToast(context.getString(R.string.torrent_download_failed, title, reason))
+
     /** A toast, because the user is already on their way to the player by now. */
-    private fun showDownloadStopped(download: TorrentOwner) {
-        val message = context.getString(R.string.torrent_download_replaced, download.title)
+    private fun showDownloadStopped(download: TorrentOwner) =
+        showToast(context.getString(R.string.torrent_download_replaced, download.title))
+
+    private fun showToast(message: String) {
         ContextCompat.getMainExecutor(context).execute {
             Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }

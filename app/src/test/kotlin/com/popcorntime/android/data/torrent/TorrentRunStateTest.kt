@@ -103,6 +103,7 @@ class TorrentRunStateTest {
         assertEquals(buffering, run.state.value)
 
         assertTrue(run.failTorrent("new", "disk full"))
+        assertTrue(run.failTorrent("new", "Bad address")) // the first error is the useful one
         assertEquals(StreamState.Error("disk full"), run.state.value)
     }
 

@@ -70,10 +70,13 @@ internal class TorrentRunState<H : Any> {
         if (generation == this.generation) _state.value = transform(_state.value)
     }
 
-    /** Reports an error of the torrent [source]; ignored unless that is the current torrent. */
+    /**
+     * Reports an error of the torrent [source]; ignored unless that is the current torrent.
+     * The first error stays: a full disk is followed by others that say nothing useful.
+     */
     fun failTorrent(source: H, message: String): Boolean = synchronized(lock) {
         if (handle != source) return@synchronized false
-        _state.value = StreamState.Error(message)
+        if (_state.value !is StreamState.Error) _state.value = StreamState.Error(message)
         true
     }
 

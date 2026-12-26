@@ -144,6 +144,10 @@ class DownloadManager @Inject constructor(
                         downloadDao.delete(imdbId)
                         // Keep the error visible: a player may be the one that reported it.
                         torrentSession.release(owner, error = outcome.message)
+                        // Without its row the user could no longer delete these files, and the
+                        // usual cause is a full disk.
+                        safeDeleteUnder(downloadsRootDir(), saveDir)
+                        torrentSession.showDownloadFailed(title, outcome.message)
                     }
                     else -> downloadDao.delete(imdbId)
                 }

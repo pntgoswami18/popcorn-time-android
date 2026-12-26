@@ -306,6 +306,8 @@ private fun ExoPlayerView(
     val exoPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
             playWhenReady = true
+            // The torrent's own locks are released once it is fully downloaded.
+            setWakeMode(C.WAKE_MODE_LOCAL)
             videoScalingMode = androidx.media3.common.C.VIDEO_SCALING_MODE_SCALE_TO_FIT
         }
     }

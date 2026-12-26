@@ -13,6 +13,8 @@
     <string name="torrent_stream_stopped">Stream stopped from the notification</string>
     <!-- 1: title of the download that was stopped -->
     <string name="torrent_download_replaced">Download of \"%1$s\" was stopped to play this video</string>
+    <!-- 1: title; 2: reason from the torrent library, e.g. "No space left on device" -->
+    <string name="torrent_download_failed">Download of \"%1$s\" failed: %2$s</string>
     <!-- Player -->
     <string name="player_cast_local_unsupported">Casting downloaded or local files isn\'t supported yet</string>
     <!-- Show detail -->
