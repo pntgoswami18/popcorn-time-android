@@ -1,14 +1,16 @@
 package com.popcorntime.android.data.api
 
 import com.popcorntime.android.data.api.dto.ButterMovieDto
+import com.popcorntime.android.data.sources.TorrentSourcePrefs
 import com.popcorntime.android.domain.model.MovieFilter
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.plugins.expectSuccess
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
-import javax.inject.Named
 import javax.inject.Singleton
 
 /**
@@ -21,12 +23,28 @@ import javax.inject.Singleton
 @Singleton
 class MovieApiService @Inject constructor(
     private val client: HttpClient,
-    @Named("movieServers") private val servers: List<String>,
+    private val sourcePrefs: TorrentSourcePrefs,
 ) {
-    // Rotate through servers on failure — mirrors butter-provider/generic.js setApiUrls + shuffle
-    private val rotation = ServerRotation(servers)
+    // Rotate through servers on failure — mirrors butter-provider/generic.js setApiUrls + shuffle.
+    // The server list is read live from user prefs (with built-in defaults), so a user can
+    // swap in fresh mirrors when the old ones die. The rotation is rebuilt only when the list
+    // actually changes, preserving the "promote working server" stickiness between calls.
+    private var cachedServers: List<String>? = null
+    private var cachedRotation: ServerRotation? = null
+    private val rotationMutex = Mutex()
 
-    suspend fun listMovies(filter: MovieFilter): List<ButterMovieDto> = rotation.withRotation { base ->
+    private suspend fun rotation(): ServerRotation {
+        val servers = sourcePrefs.getMovieServers()
+        return rotationMutex.withLock {
+            if (servers != cachedServers || cachedRotation == null) {
+                cachedServers = servers
+                cachedRotation = ServerRotation(servers)
+            }
+            cachedRotation!!
+        }
+    }
+
+    suspend fun listMovies(filter: MovieFilter): List<ButterMovieDto> = rotation().withRotation { base ->
         client.get("${base}movies/${filter.page}") {
             expectSuccess = true
             parameter("sort", toButterSort(filter.sortBy))
@@ -36,7 +54,7 @@ class MovieApiService @Inject constructor(
         }.body()
     }
 
-    suspend fun getMovieByImdbId(imdbId: String): ButterMovieDto = rotation.withRotation { base ->
+    suspend fun getMovieByImdbId(imdbId: String): ButterMovieDto = rotation().withRotation { base ->
         client.get("${base}movie/$imdbId") {
             expectSuccess = true
         }.body()

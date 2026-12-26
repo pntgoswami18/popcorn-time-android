@@ -261,7 +261,7 @@ class ButterMovieDtoTest {
             movieWith(7.0, setOf("1080p", "2160p")),
         )
         assertEquals(1, movies.applyClientSideFilters("1080p", 0).size)
-        assertEquals(2, movies.applyClientSideFilters("All", 0).size)
+        assertEquals(2, movies.applyClientSideFilters("All Quality", 0).size)
     }
 
     @Test
@@ -271,8 +271,8 @@ class ButterMovieDtoTest {
             movieWith(6.0, setOf("1080p")),
             movieWith(8.7, setOf("1080p")),
         )
-        assertEquals(2, movies.applyClientSideFilters("All", 6).size)
-        assertEquals(0, movies.applyClientSideFilters("All", 9).size)
+        assertEquals(2, movies.applyClientSideFilters("All Quality", 6).size)
+        assertEquals(0, movies.applyClientSideFilters("All Quality", 9).size)
     }
 
     // ── Sort mapping ──────────────────────────────────────────────────────────

@@ -4,6 +4,7 @@ import com.popcorntime.android.data.api.dto.EztvResponse
 import com.popcorntime.android.data.api.dto.EztvTorrentDto
 import com.popcorntime.android.data.api.dto.ShowDto
 import com.popcorntime.android.data.api.dto.TvMazeShowDto
+import com.popcorntime.android.data.sources.TorrentSourcePrefs
 import com.popcorntime.android.domain.model.ContentType
 import com.popcorntime.android.domain.model.ShowFilter
 import io.ktor.client.HttpClient
@@ -11,9 +12,10 @@ import io.ktor.client.call.body
 import io.ktor.client.plugins.expectSuccess
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 import javax.inject.Inject
-import javax.inject.Named
 import javax.inject.Singleton
 
 /**
@@ -37,7 +39,7 @@ import javax.inject.Singleton
 @Singleton
 class ShowApiService @Inject constructor(
     private val client: HttpClient,
-    @Named("showServers") private val servers: List<String>,
+    private val sourcePrefs: TorrentSourcePrefs,
 ) {
 
     companion object {
@@ -62,8 +64,23 @@ class ShowApiService @Inject constructor(
         }
     }
 
-    // Rotate through mirrors on failure — same semantics as popcorn-desktop
-    private val rotation = ServerRotation(servers)
+    // Rotate through mirrors on failure — same semantics as popcorn-desktop. The server list is
+    // read live from user prefs (with built-in defaults) so dead mirrors can be swapped in-app;
+    // the rotation is rebuilt only when the list changes, preserving sticky-server behaviour.
+    private var cachedServers: List<String>? = null
+    private var cachedRotation: ServerRotation? = null
+    private val rotationMutex = Mutex()
+
+    private suspend fun rotation(): ServerRotation {
+        val servers = sourcePrefs.getShowServers()
+        return rotationMutex.withLock {
+            if (servers != cachedServers || cachedRotation == null) {
+                cachedServers = servers
+                cachedRotation = ServerRotation(servers)
+            }
+            cachedRotation!!
+        }
+    }
 
     // ── Browse (popcorn-ru mirrors) ───────────────────────────────────────────
 
@@ -74,7 +91,7 @@ class ShowApiService @Inject constructor(
      * filter (matching popcorn-desktop). Search uses the same endpoint via
      * the `keywords` param.
      */
-    suspend fun listShows(filter: ShowFilter): List<ShowDto> = rotation.withRotation { base ->
+    suspend fun listShows(filter: ShowFilter): List<ShowDto> = rotation().withRotation { base ->
         client.get("${base}shows/${filter.page}") {
             expectSuccess = true
             parameter("sort", toButterShowSort(filter.sortBy))
@@ -93,7 +110,7 @@ class ShowApiService @Inject constructor(
      * Full show detail (episodes + embedded torrents) from the popcorn-ru
      * mirrors — the fallback source when TVMaze doesn't know the show.
      */
-    suspend fun getButterShowDetail(imdbId: String): ShowDto = rotation.withRotation { base ->
+    suspend fun getButterShowDetail(imdbId: String): ShowDto = rotation().withRotation { base ->
         client.get("${base}show/$imdbId") {
             expectSuccess = true
         }.body()

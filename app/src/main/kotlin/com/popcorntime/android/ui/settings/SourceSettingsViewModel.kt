@@ -19,6 +19,13 @@ data class SourceSettingsUiState(
     val showSource: TorrentSource = TorrentSource.EZTV,
     val jackettUrl: String = "",
     val jackettApiKey: String = "",
+    // Butter / popcorn-ru mirror overrides (empty = using built-in defaults).
+    val movieServers: String = "",
+    val showServers: String = "",
+    val defaultMovieServers: String =
+        TorrentSourcePrefs.formatServers(TorrentSourcePrefs.DEFAULT_MOVIE_SERVERS),
+    val defaultShowServers: String =
+        TorrentSourcePrefs.formatServers(TorrentSourcePrefs.DEFAULT_SHOW_SERVERS),
     val isSaved: Boolean = false,
 )
 
@@ -38,12 +45,16 @@ class SourceSettingsViewModel @Inject constructor(
             val showSource = sourcePrefs.getShowSource()
             val jackettUrl = sourcePrefs.getJackettUrl()
             val jackettApiKey = sourcePrefs.getJackettApiKey()
+            val movieServers = sourcePrefs.getMovieServersRaw()
+            val showServers = sourcePrefs.getShowServersRaw()
             _uiState.update {
                 it.copy(
                     movieSource = movieSource,
                     showSource = showSource,
                     jackettUrl = jackettUrl,
                     jackettApiKey = jackettApiKey,
+                    movieServers = movieServers,
+                    showServers = showServers,
                 )
             }
         }
@@ -60,6 +71,33 @@ class SourceSettingsViewModel @Inject constructor(
         viewModelScope.launch {
             sourcePrefs.setShowSource(source)
             _uiState.update { it.copy(showSource = source, isSaved = false) }
+        }
+    }
+
+    private fun flashSaved() {
+        _uiState.update { it.copy(isSaved = true) }
+        savedResetJob?.cancel()
+        savedResetJob = viewModelScope.launch {
+            delay(2_000)
+            _uiState.update { it.copy(isSaved = false) }
+        }
+    }
+
+    /** Save the Butter movie-mirror override (blank clears it → back to defaults). */
+    fun saveMovieServers(raw: String) {
+        viewModelScope.launch {
+            sourcePrefs.saveMovieServers(raw)
+            _uiState.update { it.copy(movieServers = sourcePrefs.getMovieServersRaw()) }
+            flashSaved()
+        }
+    }
+
+    /** Save the Butter show/anime-mirror override (blank clears it → back to defaults). */
+    fun saveShowServers(raw: String) {
+        viewModelScope.launch {
+            sourcePrefs.saveShowServers(raw)
+            _uiState.update { it.copy(showServers = sourcePrefs.getShowServersRaw()) }
+            flashSaved()
         }
     }
 
