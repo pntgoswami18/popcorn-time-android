@@ -12,7 +12,6 @@ import com.popcorntime.android.data.cast.CastManager
 import com.popcorntime.android.data.cast.DlnaRenderer
 import com.popcorntime.android.data.cast.KodiPrefsStore
 import com.popcorntime.android.data.player.PlaybackPositionStore
-import com.popcorntime.android.data.remote.PlaybackCommand
 import com.popcorntime.android.data.remote.PlaybackController
 import com.popcorntime.android.data.remote.PlaybackQueue
 import com.popcorntime.android.data.subtitles.OsTokenStore
@@ -43,7 +42,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -134,7 +132,6 @@ class PlayerViewModel @Inject constructor(
 
     // Position save job
     private var positionSaveJob: Job? = null
-    private var resumeJob: Job? = null
 
     /** The torrent this player started, if any. Stays null when playing a local file. */
     private var torrentOwner: TorrentOwner? = null
@@ -146,6 +143,7 @@ class PlayerViewModel @Inject constructor(
         } else if (imdbId.isBlank()) {
             showError("Missing content identifier")
         } else {
+            playbackController.updatePosition(0L, 0L, false) // still holds the last player's
             startStream()
         }
         if (currentImdbId.isNotBlank()) loadSubtitles()
@@ -197,7 +195,6 @@ class PlayerViewModel @Inject constructor(
                     return
                 }
             torrentOwner = torrentSession.startStream(torrent, movie.title)
-            resumePositionAfterReady()
             return
         }
 
@@ -229,24 +226,20 @@ class PlayerViewModel @Inject constructor(
             hash = "",
         )
         torrentOwner = torrentSession.startStream(torrent, "${show.title} S${currentSeason}E${currentEpisode}")
-        resumePositionAfterReady()
     }
 
-    private fun resumePositionAfterReady() {
-        val key = positionKey()   // capture BEFORE any mutation
-        resumeJob?.cancel()
-        resumeJob = viewModelScope.launch {
-            torrentEngine.state.first { it is StreamState.Ready }.let {
-                val savedPos = playbackPositionStore.getPosition(key)
-                if (savedPos > 30_000L) {
-                    playbackController.command.tryEmit(PlaybackCommand.SeekTo(savedPos))
-                }
-                startPositionSaveLoop()
-            }
-            // Do NOT self-null resumeJob here: a rapid queue advance may have already
-            // replaced resumeJob with a new reference; nulling it here would orphan the
-            // new job and make it un-cancellable.
-        }
+    /**
+     * Where the player should start the current item. The player asks when it loads the item,
+     * because a seek command sent earlier would be lost while no player is on screen.
+     */
+    suspend fun savedStartPositionMs(): Long {
+        if (_uiState.value.streamUrl != null) return 0L // local files don't resume
+        return playbackPositionStore.getPosition(positionKey()).takeIf { it > 30_000L } ?: 0L
+    }
+
+    /** Saving starts only now, so nothing overwrites the saved position before it was used. */
+    fun onItemLoaded() {
+        if (_uiState.value.streamUrl == null) startPositionSaveLoop()
     }
 
     private fun startPositionSaveLoop() {
@@ -364,8 +357,6 @@ class PlayerViewModel @Inject constructor(
     fun stopStream() {
         positionSaveJob?.cancel()
         positionSaveJob = null
-        resumeJob?.cancel()
-        resumeJob = null
         countdownJob?.cancel()
         countdownJob = null
         pendingNextItem = null
@@ -485,7 +476,6 @@ class PlayerViewModel @Inject constructor(
         // old file for the new key. The position would otherwise be saved for the new item.
         _uiState.update { it.copy(itemKey = it.itemKey + 1, streamUrl = null, error = null) }
         playbackController.updatePosition(0L, 0L, false)
-        resumePositionAfterReady()
     }
 
     private fun currentProgress(): Float {
@@ -529,7 +519,6 @@ class PlayerViewModel @Inject constructor(
     override fun onCleared() {
         super.onCleared()
         positionSaveJob?.cancel()
-        resumeJob?.cancel()
         countdownJob?.cancel()
         torrentOwner?.let { torrentSession.release(it) }
         castManager.chromeCaster.unregisterSessionListener()

@@ -301,8 +301,6 @@ private fun ExoPlayerView(
     var playbackStarted by remember { mutableStateOf(false) }
     /** Item key and URL of what the player has loaded. */
     var loadedItem by remember { mutableStateOf<Pair<Int, String>?>(null) }
-    /** Where to start the next item to load. */
-    var startPositionMs by remember { mutableLongStateOf(0L) }
     val currentStyle by rememberUpdatedState(subtitleStyle)
     val subtitleUrl = subtitle.url
     val exoPlayer = remember {
@@ -329,13 +327,10 @@ private fun ExoPlayerView(
                 is PlaybackCommand.Play -> exoPlayer.play()
                 is PlaybackCommand.Pause -> exoPlayer.pause()
                 is PlaybackCommand.SeekTo ->
+                    // After a queue advance with the UI stopped, the player still holds the
+                    // previous item until it returns; seeking that could restart it.
                     if (loadedItem?.first == viewModel.uiState.value.itemKey) {
                         exoPlayer.seekTo(cmd.positionMs)
-                    } else {
-                        // The queue advanced while the UI was stopped: this is meant for the new
-                        // item, but the player still holds the previous one.
-                        startPositionMs = cmd.positionMs
-                        playbackController.updatePosition(cmd.positionMs, 0L, false)
                     }
                 is PlaybackCommand.Stop -> exoPlayer.stop()
             }
@@ -382,12 +377,14 @@ private fun ExoPlayerView(
         }
         val item = itemKey to streamUrl
         if (item != loadedItem) {
+            // Suspends, so it comes before loadedItem: a restart of this effect must load again.
+            val startPositionMs = viewModel.savedStartPositionMs()
             loadedItem = item
             playbackStarted = false
             trackChoices.onNewItem()
             exoPlayer.setMediaItem(mediaItemBuilder.build(), startPositionMs)
-            startPositionMs = 0L
             exoPlayer.prepare()
+            viewModel.onItemLoaded()
         } else {
             // Only the subtitle changed: carry on from the same position. playWhenReady is
             // untouched by setMediaItem, so a paused video stays paused.
