@@ -66,7 +66,10 @@ class TorrentService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        torrentEngine.release()
+        // Deliberately does NOT touch the engine. It is a process-wide singleton that
+        // outlives this service, and whoever stops the service stops the torrent first.
+        // onDestroy also runs asynchronously, so stopping here could kill a stream that
+        // was started just after stopService().
         serviceScope.cancel()
         super.onDestroy()
     }

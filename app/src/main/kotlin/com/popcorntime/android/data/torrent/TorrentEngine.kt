@@ -5,7 +5,6 @@ import com.popcorntime.android.domain.model.Torrent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -111,14 +110,28 @@ class TorrentEngine @Inject constructor(
      *  2. Null [currentHandle] BEFORE session.remove() so any in-flight loop iteration
      *     that resumes after its delay finds null and exits cleanly.
      *  3. Remove the torrent from the session.
+     *  4. Remove anything else still in the session. [currentHandleRef] is only set once
+     *     metadata arrives, so a magnet stopped before that has no cached handle; left
+     *     behind, [resolveHandle] would pick it up as the next stream's torrent.
      */
     fun stopCurrent() {
         monitorJob?.cancel()
         monitorJob = null
         val handle = currentHandleRef.getAndSet(null) // null BEFORE session.remove()
         handle?.let { runCatching { session.remove(it) } }
+        removeLeftoverTorrents()
         streamServer.stop()
         _state.value = StreamState.Idle
+    }
+
+    private fun removeLeftoverTorrents() {
+        runCatching {
+            val list = session.swig().get_torrents()
+            for (i in 0 until list.size) {
+                val leftover = TorrentHandle(list.get(i))
+                if (safeIsValid(leftover)) runCatching { session.remove(leftover) }
+            }
+        }.onFailure { Timber.w(it, "TorrentEngine: failed to clear leftover torrents") }
     }
 
     fun applySpeedLimits(downloadKbps: Int, uploadKbps: Int) {
@@ -136,13 +149,6 @@ class TorrentEngine @Inject constructor(
                 session.applySettings(sp)
             }
         }
-    }
-
-    fun release() {
-        stopCurrent()
-        session.removeListener(torrentListener)
-        session.stop()
-        scope.cancel()
     }
 
     /** Returns the absolute path of the largest video file in the current torrent, or null. */
