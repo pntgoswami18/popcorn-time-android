@@ -2,6 +2,7 @@ package com.popcorntime.android.ui.settings
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -12,6 +13,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -19,6 +22,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.popcorntime.android.R
 
 private val AVAILABLE_LANGUAGES = listOf(
     "en" to "English",
@@ -164,6 +168,7 @@ fun SubtitleSettingsScreen(
                     viewModel.saveLanguages(current)
                 },
             )
+            AutoSelectRow(enabled = state.autoSelect, onChange = viewModel::setAutoSelect)
 
             Spacer(Modifier.height(16.dp))
         }
@@ -290,6 +295,31 @@ private fun ApiKeySection(
     }
 }
 
+@Composable
+private fun AutoSelectRow(enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(value = enabled, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                stringResource(R.string.subtitle_auto_select),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                stringResource(R.string.subtitle_auto_select_summary),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = enabled, onCheckedChange = null)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LanguageChipSection(
@@ -323,6 +353,16 @@ private fun LanguageChipSection(
                     label = { Text(label) },
                 )
             }
+        }
+        if (selectedLanguages.size > 1) {
+            val names = selectedLanguages.joinToString { code ->
+                AVAILABLE_LANGUAGES.firstOrNull { it.first == code }?.second ?: code
+            }
+            Text(
+                stringResource(R.string.subtitle_language_order, names),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

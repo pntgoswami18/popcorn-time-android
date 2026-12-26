@@ -20,6 +20,7 @@ data class SubtitleSettingsUiState(
     val isLoading: Boolean = false,
     val error: String? = null,
     val preferredLanguages: List<String> = listOf("en"),
+    val autoSelect: Boolean = false,
     /** The user's custom API key as stored in DataStore (empty = using build-time default). */
     val customApiKey: String = "",
 )
@@ -37,12 +38,14 @@ class SubtitleSettingsViewModel @Inject constructor(
         viewModelScope.launch {
             // One-shot reads first to populate state before the Flow starts emitting
             val languages = osTokenStore.getPreferredLanguages()
+            val autoSelect = osTokenStore.isAutoSelectEnabled()
             val username = osTokenStore.getUsername() ?: ""
             val allowedDownloads = osTokenStore.getAllowedDownloads()
             val customApiKey = osTokenStore.getCustomApiKey() ?: ""
             _uiState.update {
                 it.copy(
                     preferredLanguages = languages,
+                    autoSelect = autoSelect,
                     username = username,
                     allowedDownloads = allowedDownloads,
                     customApiKey = customApiKey,
@@ -99,6 +102,11 @@ class SubtitleSettingsViewModel @Inject constructor(
             osTokenStore.savePreferredLanguages(languages)
             _uiState.update { it.copy(preferredLanguages = languages) }
         }
+    }
+
+    fun setAutoSelect(enabled: Boolean) {
+        _uiState.update { it.copy(autoSelect = enabled) }
+        viewModelScope.launch { osTokenStore.saveAutoSelectEnabled(enabled) }
     }
 
     fun saveCustomApiKey(key: String) {

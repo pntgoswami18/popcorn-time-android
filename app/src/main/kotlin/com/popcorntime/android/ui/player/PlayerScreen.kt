@@ -23,18 +23,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.popcorntime.android.MainActivity
+import com.popcorntime.android.R
 import com.popcorntime.android.data.cast.DlnaRenderer
 import com.popcorntime.android.data.remote.PlaybackCommand
 import com.popcorntime.android.data.remote.PlaybackController
@@ -45,6 +51,7 @@ import com.popcorntime.android.domain.model.CastState
 import com.popcorntime.android.domain.model.StreamState
 import com.popcorntime.android.ui.cast.CastBottomSheet
 import com.popcorntime.android.ui.cast.CastOverlay
+import kotlinx.coroutines.delay
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -61,6 +68,7 @@ fun PlayerScreen(
     val context = LocalContext.current
     val streamState by viewModel.streamState.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val subtitleState by viewModel.subtitleState.collectAsStateWithLifecycle()
     val countdownSeconds by viewModel.countdownSeconds.collectAsStateWithLifecycle()
     val resizeMode by viewModel.resizeMode.collectAsStateWithLifecycle()
     val brightness by viewModel.brightness.collectAsStateWithLifecycle()
@@ -112,7 +120,7 @@ fun PlayerScreen(
             if (effectiveStreamUrl != null) {
                 ExoPlayerView(
                     streamUrl = effectiveStreamUrl,
-                    subtitleUrl = uiState.subtitleUrl,
+                    subtitle = subtitleState,
                     viewModel = viewModel,
                     playbackController = viewModel.playbackController,
                     resizeMode = resizeMode,
@@ -125,7 +133,7 @@ fun PlayerScreen(
                 is StreamState.Ready -> {
                     ExoPlayerView(
                         streamUrl = s.streamUrl,
-                        subtitleUrl = uiState.subtitleUrl,
+                        subtitle = subtitleState,
                         viewModel = viewModel,
                         playbackController = viewModel.playbackController,
                         resizeMode = resizeMode,
@@ -199,10 +207,10 @@ fun PlayerScreen(
                     // Subtitles
                     IconButton(onClick = viewModel::toggleSubtitlePicker) {
                         Icon(
-                            imageVector = if (uiState.selectedSubtitle != null) Icons.Default.ClosedCaption
+                            imageVector = if (subtitleState.selected != null) Icons.Default.ClosedCaption
                                           else Icons.Default.ClosedCaptionOff,
                             contentDescription = "Subtitles",
-                            tint = if (uiState.selectedSubtitle != null) MaterialTheme.colorScheme.primary
+                            tint = if (subtitleState.selected != null) MaterialTheme.colorScheme.primary
                                    else Color.White,
                         )
                     }
@@ -212,14 +220,33 @@ fun PlayerScreen(
             // Subtitle picker
             if (uiState.showSubtitlePicker) {
                 SubtitlePicker(
-                    subtitles = uiState.subtitles,
-                    selectedSubtitle = uiState.selectedSubtitle,
-                    isLoading = uiState.isLoadingSubtitles,
+                    subtitles = subtitleState.subtitles,
+                    selectedSubtitle = subtitleState.selected,
+                    isLoading = subtitleState.isLoading,
                     onSelect = viewModel::selectSubtitle,
                     onImportFromDevice = viewModel::loadCustomSubtitle,
                     onDismiss = viewModel::toggleSubtitlePicker,
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
+            }
+
+            if (subtitleState.loadFailed) {
+                LaunchedEffect(Unit) {
+                    delay(5_000)
+                    viewModel.dismissSubtitleError()
+                }
+                Surface(
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp),
+                    color = Color.Black.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.subtitle_load_failed),
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
             }
 
             // Cast bottom sheet
@@ -258,11 +285,18 @@ fun PlayerScreen(
     }
 }
 
+/** Marks the track of a subtitle file we added, as opposed to one embedded in the video. */
+private const val EXTERNAL_SUBTITLE_ID = "external-subtitle:"
+
+@OptIn(UnstableApi::class)
+private fun TrackGroup.isExternalSubtitle(): Boolean =
+    type == C.TRACK_TYPE_TEXT && getFormat(0).id?.contains(EXTERNAL_SUBTITLE_ID) == true
+
 @OptIn(UnstableApi::class)
 @Composable
 private fun ExoPlayerView(
     streamUrl: String,
-    subtitleUrl: String?,
+    subtitle: SubtitleSessionState,
     viewModel: PlayerViewModel,
     playbackController: PlaybackController,
     resizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT,
@@ -270,6 +304,8 @@ private fun ExoPlayerView(
 ) {
     val context = LocalContext.current
     var playbackStarted by remember { mutableStateOf(false) }
+    var loadedStreamUrl by remember { mutableStateOf<String?>(null) }
+    val subtitleUrl = subtitle.url
     val exoPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
             playWhenReady = true
@@ -319,19 +355,65 @@ private fun ExoPlayerView(
         val isLocalUri = streamUrl.startsWith("content://") || streamUrl.startsWith("file://")
         val mediaItemBuilder = MediaItem.Builder().setUri(streamUrl)
         if (subtitleUrl != null && !isLocalUri) {
-            val subtitleMime = if (subtitleUrl.endsWith(".vtt", ignoreCase = true))
-                androidx.media3.common.MimeTypes.TEXT_VTT
-            else
-                androidx.media3.common.MimeTypes.APPLICATION_SUBRIP
-            val subtitle = MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(subtitleUrl))
-                .setMimeType(subtitleMime)
+            val subtitleConfiguration = MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(subtitleUrl))
+                .setId(EXTERNAL_SUBTITLE_ID + subtitleUrl)
+                .setMimeType(subtitle.mimeType)
                 .setSelectionFlags(androidx.media3.common.C.SELECTION_FLAG_DEFAULT)
                 .build()
-            mediaItemBuilder.setSubtitleConfigurations(listOf(subtitle))
+            mediaItemBuilder.setSubtitleConfigurations(listOf(subtitleConfiguration))
         }
-        exoPlayer.setMediaItem(mediaItemBuilder.build())
-        playbackStarted = false
-        exoPlayer.prepare()
+        if (streamUrl != loadedStreamUrl) {
+            loadedStreamUrl = streamUrl
+            playbackStarted = false
+            exoPlayer.setMediaItem(mediaItemBuilder.build())
+            exoPlayer.prepare()
+        } else {
+            // Only the subtitle changed: carry on from the same position. playWhenReady is
+            // untouched by setMediaItem, so a paused video stays paused.
+            val wasStopped = exoPlayer.playbackState == Player.STATE_IDLE && exoPlayer.playerError == null
+            exoPlayer.setMediaItem(mediaItemBuilder.build(), exoPlayer.currentPosition)
+            if (!wasStopped) exoPlayer.prepare()
+        }
+    }
+
+    // Show the subtitle file that was just applied, even if the video has a default embedded
+    // track or the user turned text off earlier. Later choices in the player's own menu win.
+    DisposableEffect(exoPlayer, subtitleUrl, subtitle.revision) {
+        fun selectExternal(tracks: Tracks): Boolean {
+            val group = tracks.groups.firstOrNull {
+                it.mediaTrackGroup.isExternalSubtitle() &&
+                    it.mediaTrackGroup.getFormat(0).id?.endsWith(EXTERNAL_SUBTITLE_ID + subtitleUrl) == true
+            } ?: return false
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setIgnoredTextSelectionFlags(0)
+                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
+                .build()
+            return true
+        }
+
+        val listener = object : Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                if (selectExternal(tracks)) exoPlayer.removeListener(this)
+            }
+        }
+        if (subtitleUrl != null && !selectExternal(exoPlayer.currentTracks)) {
+            exoPlayer.addListener(listener)
+        }
+        onDispose { exoPlayer.removeListener(listener) }
+    }
+
+    // Tell the ViewModel when the user picks a text track in the player's own menu
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onTrackSelectionParametersChanged(parameters: TrackSelectionParameters) {
+                val chosen = parameters.ignoredTextSelectionFlags != 0 ||
+                    parameters.overrides.keys.any { it.type == C.TRACK_TYPE_TEXT && !it.isExternalSubtitle() }
+                if (chosen) viewModel.onTextTrackChosenInPlayer()
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose { exoPlayer.removeListener(listener) }
     }
 
     // Playback completion listener
@@ -339,7 +421,14 @@ private fun ExoPlayerView(
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 when (playbackState) {
-                    Player.STATE_READY -> playbackStarted = true
+                    Player.STATE_READY -> {
+                        // Changing the subtitle after the end reloads the video at its end;
+                        // that must not count as finishing it a second time.
+                        val duration = exoPlayer.duration
+                        if (duration <= 0 || exoPlayer.currentPosition < duration - 1_000) {
+                            playbackStarted = true
+                        }
+                    }
                     Player.STATE_ENDED -> if (playbackStarted) {
                         playbackStarted = false
                         viewModel.onPlaybackCompleted()
@@ -428,42 +517,43 @@ private fun SubtitlePicker(
         Column(modifier = Modifier.padding(16.dp)) {
             Text("Subtitles", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
-            if (isLoading) {
-                Box(Modifier.fillMaxWidth().height(80.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+            LazyColumn {
+                item {
+                    SubtitleRow(
+                        label = "None",
+                        isSelected = selectedSubtitle == null,
+                        onClick = { onSelect(null) },
+                    )
                 }
-            } else {
-                LazyColumn {
-                    item {
-                        SubtitleRow(
-                            label = "None",
-                            isSelected = selectedSubtitle == null,
-                            onClick = { onSelect(null) },
-                        )
+                item {
+                    // Import from device
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { launcher.launch(arrayOf("*/*")) }
+                            .padding(vertical = 12.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Default.FileCopy, contentDescription = null,
+                            modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Import from device",
+                            style = MaterialTheme.typography.bodyMedium)
                     }
+                }
+                if (isLoading) {
                     item {
-                        // Import from device
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { launcher.launch(arrayOf("*/*")) }
-                                .padding(vertical = 12.dp, horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Default.FileCopy, contentDescription = null,
-                                modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Import from device",
-                                style = MaterialTheme.typography.bodyMedium)
+                        Box(Modifier.fillMaxWidth().height(80.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp))
                         }
                     }
-                    items(subtitles) { sub ->
-                        SubtitleRow(
-                            label = sub.label,
-                            isSelected = selectedSubtitle?.fileId == sub.fileId,
-                            onClick = { onSelect(sub) },
-                        )
-                    }
+                }
+                items(subtitles) { sub ->
+                    SubtitleRow(
+                        label = sub.label,
+                        isSelected = selectedSubtitle?.fileId == sub.fileId,
+                        onClick = { onSelect(sub) },
+                    )
                 }
             }
         }

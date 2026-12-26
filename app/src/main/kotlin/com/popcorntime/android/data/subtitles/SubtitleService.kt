@@ -17,6 +17,7 @@ import timber.log.Timber
 @Serializable
 data class OsSearchResponse(
     val data: List<OsSubtitleItem> = emptyList(),
+    @SerialName("total_pages") val totalPages: Int = 1,
 )
 
 @Serializable
@@ -64,6 +65,7 @@ class SubtitleService constructor(
 ) {
     companion object {
         private const val DEFAULT_BASE_URL = "https://api.opensubtitles.com/api/v1"
+        private const val MAX_RESULTS = 10
     }
 
     private suspend fun resolveBaseUrl(): String {
@@ -82,7 +84,8 @@ class SubtitleService constructor(
      * Search subtitles for a movie, or for one episode when [season] and [episode] are given
      * ([imdbId] is then the show's IMDB ID).
      * Uses stored preferred languages when no explicit languages parameter is supplied.
-     * Returns up to 10 subtitle options sorted by download count.
+     * Returns up to 10 subtitle options, grouped by language in order of preference and sorted
+     * by download count within each language.
      */
     suspend fun searchSubtitles(
         imdbId: String,
@@ -91,31 +94,48 @@ class SubtitleService constructor(
         languages: List<String>? = null,
     ): List<Subtitle> = runCatching {
         val effectiveLanguages = languages ?: osTokenStore.getPreferredLanguages()
-        val params = subtitleSearchParameters(imdbId, season, episode, effectiveLanguages)
-            ?: return emptyList()
-        val baseUrl = resolveBaseUrl()
-        val response = client.get("$baseUrl/subtitles") {
-            header("Api-Key", osTokenStore.resolveApiKey())
-            header("User-Agent", "PopcornTimeAndroid v1.0")
-            params.forEach { (name, value) -> parameter(name, value) }
-        }.body<OsSearchResponse>()
-
-        response.data
-            .flatMap { item ->
-                item.attributes.files.map { file ->
-                    Subtitle(
-                        language = item.attributes.language,
-                        label = "${item.attributes.language.uppercase()} — ${item.attributes.release}",
-                        fileId = file.fileId,
-                        fileName = file.fileName,
-                    )
-                }
+        val found = mutableListOf<Subtitle>()
+        var missing = effectiveLanguages
+        // A page is filled by download count across all languages, so a less popular language
+        // may not be on the first one. Ask again for just the languages that are missing.
+        do {
+            val params = subtitleSearchParameters(imdbId, season, episode, missing) ?: break
+            val page = searchPage(params) ?: break
+            found += page.toSubtitles()
+            val stillMissing = missing.filter { language ->
+                found.none { matchesLanguage(it.language, language) }
             }
-            .take(10)
+            val retry = page.totalPages > 1 && stillMissing.isNotEmpty() && stillMissing.size < missing.size
+            missing = stillMissing
+        } while (retry)
+        limitSubtitles(found.distinctBy { it.fileId }, effectiveLanguages, MAX_RESULTS)
     }.getOrElse { e ->
         if (e is CancellationException) throw e
         Timber.w(e, "SubtitleService: search failed for $imdbId")
         emptyList()
+    }
+
+    private suspend fun searchPage(params: Map<String, String>): OsSearchResponse? = runCatching {
+        client.get("${resolveBaseUrl()}/subtitles") {
+            header("Api-Key", osTokenStore.resolveApiKey())
+            header("User-Agent", "PopcornTimeAndroid v1.0")
+            params.forEach { (name, value) -> parameter(name, value) }
+        }.body<OsSearchResponse>()
+    }.getOrElse { e ->
+        if (e is CancellationException) throw e
+        Timber.w(e, "SubtitleService: search request failed")
+        null
+    }
+
+    private fun OsSearchResponse.toSubtitles(): List<Subtitle> = data.flatMap { item ->
+        item.attributes.files.map { file ->
+            Subtitle(
+                language = item.attributes.language,
+                label = "${item.attributes.language.uppercase()} — ${item.attributes.release}",
+                fileId = file.fileId,
+                fileName = file.fileName,
+            )
+        }
     }
 
     /**
