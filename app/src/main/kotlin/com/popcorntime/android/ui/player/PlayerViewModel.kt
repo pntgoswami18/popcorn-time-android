@@ -120,7 +120,7 @@ class PlayerViewModel @Inject constructor(
         } else {
             startStream()
         }
-        if (currentImdbId.isNotBlank()) loadSubtitles(currentImdbId)
+        if (currentImdbId.isNotBlank()) loadSubtitles()
         viewModelScope.launch {
             kodiPrefsStore.observeAddress().collect { addr ->
                 _uiState.update { it.copy(kodiAddress = addr) }
@@ -239,10 +239,10 @@ class PlayerViewModel @Inject constructor(
         _uiState.update { it.copy(streamUrl = uriString) }
     }
 
-    private fun loadSubtitles(id: String) {
+    private fun loadSubtitles() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingSubtitles = true) }
-            val results = subtitleService.searchSubtitles(id)
+            val results = subtitleService.searchSubtitles(currentImdbId, currentSeason, currentEpisode)
             _uiState.update { it.copy(subtitles = results, isLoadingSubtitles = false) }
         }
     }
@@ -419,7 +419,7 @@ class PlayerViewModel @Inject constructor(
         currentEpisode = next.episode
         currentContentType = next.contentType
         _uiState.update { it.copy(selectedSubtitle = null, subtitleUrl = null) }
-        loadSubtitles(next.imdbId)
+        loadSubtitles()
         val torrent = Torrent(
             url = next.magnet,
             magnet = next.magnet,

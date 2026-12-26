@@ -9,6 +9,7 @@ import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import timber.log.Timber
@@ -78,27 +79,25 @@ class SubtitleService constructor(
     }
 
     /**
-     * Search subtitles for a movie by IMDB ID.
+     * Search subtitles for a movie, or for one episode when [season] and [episode] are given
+     * ([imdbId] is then the show's IMDB ID).
      * Uses stored preferred languages when no explicit languages parameter is supplied.
      * Returns up to 10 subtitle options sorted by download count.
      */
     suspend fun searchSubtitles(
         imdbId: String,
+        season: Int? = null,
+        episode: Int? = null,
         languages: List<String>? = null,
-    ): List<Subtitle> {
-        // Guard against non-standard/synthetic IMDB IDs (e.g. jackett: prefixed, tvmaze: prefixed)
-        if (!imdbId.startsWith("tt") && !imdbId.all { it.isDigit() }) return emptyList()
-        return runCatching {
+    ): List<Subtitle> = runCatching {
         val effectiveLanguages = languages ?: osTokenStore.getPreferredLanguages()
+        val params = subtitleSearchParameters(imdbId, season, episode, effectiveLanguages)
+            ?: return emptyList()
         val baseUrl = resolveBaseUrl()
-        val cleanId = imdbId.removePrefix("tt")
         val response = client.get("$baseUrl/subtitles") {
             header("Api-Key", osTokenStore.resolveApiKey())
             header("User-Agent", "PopcornTimeAndroid v1.0")
-            parameter("imdb_id", cleanId)
-            parameter("languages", effectiveLanguages.joinToString(","))
-            parameter("order_by", "download_count")
-            parameter("order_direction", "desc")
+            params.forEach { (name, value) -> parameter(name, value) }
         }.body<OsSearchResponse>()
 
         response.data
@@ -113,10 +112,10 @@ class SubtitleService constructor(
                 }
             }
             .take(10)
-        }.getOrElse { e ->
-            Timber.w(e, "SubtitleService: search failed for $imdbId")
-            emptyList()
-        }
+    }.getOrElse { e ->
+        if (e is CancellationException) throw e
+        Timber.w(e, "SubtitleService: search failed for $imdbId")
+        emptyList()
     }
 
     /**
@@ -137,6 +136,7 @@ class SubtitleService constructor(
         }.body<OsDownloadResponse>()
         response.link.takeIf { it.isNotBlank() }
     }.getOrElse { e ->
+        if (e is CancellationException) throw e
         Timber.w(e, "SubtitleService: download URL fetch failed for fileId=$fileId")
         null
     }
