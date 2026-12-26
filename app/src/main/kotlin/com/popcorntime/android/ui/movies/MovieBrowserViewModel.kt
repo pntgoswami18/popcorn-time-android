@@ -8,6 +8,7 @@ import com.popcorntime.android.domain.model.LibraryContentType
 import com.popcorntime.android.domain.model.LibraryItem
 import com.popcorntime.android.domain.model.Movie
 import com.popcorntime.android.domain.model.MovieFilter
+import com.popcorntime.android.domain.model.SortDirection
 import com.popcorntime.android.domain.model.SortOption
 import com.popcorntime.android.domain.repository.LibraryRepository
 import com.popcorntime.android.domain.repository.MovieRepository
@@ -31,6 +32,9 @@ data class MovieBrowserUiState(
     val searchQuery: String = "",
     val selectedGenre: String = "All Genre",
     val selectedSort: SortOption = SortOption.TRENDING,
+    val sortDirection: SortDirection = SortOption.TRENDING.defaultDirection,
+    /** On the 0-10 scale; 0 means any. */
+    val minimumRating: Int = 0,
     val selectedQuality: String = "All Quality",
     /** Watched titles to dim. */
     val fadedIds: Set<String> = emptySet(),
@@ -48,6 +52,7 @@ class MovieBrowserViewModel @Inject constructor(
     val uiState: StateFlow<MovieBrowserUiState> = _uiState.asStateFlow()
 
     private val pager = BrowsePager<Movie>(viewModelScope, keyOf = { it.imdbId })
+    private val minimumRating = MutableStateFlow(0)
     private var searchDebounceJob: Job? = null
 
     init {
@@ -69,6 +74,7 @@ class MovieBrowserViewModel @Inject constructor(
         val filter = MovieFilter(
             genre = state.selectedGenre,
             sortBy = state.selectedSort.apiValue,
+            direction = state.sortDirection,
             quality = state.selectedQuality,
             queryTerm = state.searchQuery,
         )
@@ -92,8 +98,17 @@ class MovieBrowserViewModel @Inject constructor(
     }
 
     fun onSortSelect(sort: SortOption) {
-        _uiState.update { it.copy(selectedSort = sort) }
+        _uiState.update { it.copy(selectedSort = sort, sortDirection = sort.defaultDirection) }
         reload()
+    }
+
+    fun onSortDirectionToggle() {
+        _uiState.update { it.copy(sortDirection = it.sortDirection.reversed()) }
+        reload()
+    }
+
+    fun onMinimumRatingSelect(rating: Int) {
+        minimumRating.value = rating
     }
 
     fun onQualitySelect(quality: String) {
@@ -129,14 +144,16 @@ class MovieBrowserViewModel @Inject constructor(
                 libraryRepository.observeWatched(),
                 browserPrefsStore.watchedDisplayMovies,
                 browserPrefsStore.maxContentRating,
-            ) { watched, display, maxRating ->
+                minimumRating,
+            ) { watched, display, maxRating, minRating ->
                 BrowseVisibility(
                     watchedIds = watched.map { it.imdbId }.toSet(),
                     watchedDisplay = display,
+                    minimumRating = minRating,
                     maxContentRating = maxRating,
                 )
             }.distinctUntilChanged().collect { visibility ->
-                _uiState.update { it.copy(fadedIds = visibility.fadedIds) }
+                _uiState.update { it.copy(fadedIds = visibility.fadedIds, minimumRating = visibility.minimumRating) }
                 pager.setVisibility(visibility::allows)
             }
         }

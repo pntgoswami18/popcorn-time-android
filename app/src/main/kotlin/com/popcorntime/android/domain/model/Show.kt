@@ -57,11 +57,27 @@ fun Show.seasons(): List<Season> =
 data class ShowFilter(
     val page: Int = 1,
     val genre: String = "All Genre",
-    val sortBy: String = "trending",
-    val order: Int = -1,
+    val sort: ShowSort = ShowSort.TRENDING,
+    val direction: SortDirection = SortDirection.DESCENDING,
     val keywords: String = "",
     val type: ContentType = ContentType.SHOW,
 )
+
+/**
+ * Sort options for shows and anime. [apiValue] is the Butter API's name for it;
+ * like popcorn-desktop, popularity is sent as the API's default "seeds".
+ */
+enum class ShowSort(
+    val apiValue: String,
+    val defaultDirection: SortDirection = SortDirection.DESCENDING,
+) {
+    TRENDING("trending"),
+    POPULARITY("seeds"),
+    UPDATED("updated"),
+    RATING("rating"),
+    YEAR("year"),
+    NAME("name", SortDirection.ASCENDING),
+}
 
 enum class ContentType { SHOW, ANIME }
 

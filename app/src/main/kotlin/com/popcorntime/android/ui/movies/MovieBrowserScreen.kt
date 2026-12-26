@@ -2,8 +2,10 @@ package com.popcorntime.android.ui.movies
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
@@ -27,10 +29,13 @@ import coil.compose.AsyncImage
 import com.popcorntime.android.R
 import com.popcorntime.android.domain.model.ALL_GENRES
 import com.popcorntime.android.domain.model.Movie
+import com.popcorntime.android.domain.model.SortDirection
 import com.popcorntime.android.domain.model.SortOption
 import com.popcorntime.android.ui.browse.BrowseEmptyState
 import com.popcorntime.android.ui.browse.BrowsePagerState
 import com.popcorntime.android.ui.browse.LoadMoreEffect
+import com.popcorntime.android.ui.browse.MinimumRatingChip
+import com.popcorntime.android.ui.browse.SortDirectionChip
 import com.popcorntime.android.ui.browse.browseFooter
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -77,9 +82,13 @@ fun MovieBrowserScreen(
             FilterBar(
                 selectedGenre = state.selectedGenre,
                 selectedSort = state.selectedSort,
+                sortDirection = state.sortDirection,
+                minimumRating = state.minimumRating,
                 selectedQuality = state.selectedQuality,
                 onGenreSelect = viewModel::onGenreSelect,
                 onSortSelect = viewModel::onSortSelect,
+                onSortDirectionToggle = viewModel::onSortDirectionToggle,
+                onMinimumRatingSelect = viewModel::onMinimumRatingSelect,
                 onQualitySelect = viewModel::onQualitySelect,
             )
 
@@ -106,9 +115,13 @@ fun MovieBrowserScreen(
 private fun FilterBar(
     selectedGenre: String,
     selectedSort: SortOption,
+    sortDirection: SortDirection,
+    minimumRating: Int,
     selectedQuality: String,
     onGenreSelect: (String) -> Unit,
     onSortSelect: (SortOption) -> Unit,
+    onSortDirectionToggle: () -> Unit,
+    onMinimumRatingSelect: (Int) -> Unit,
     onQualitySelect: (String) -> Unit,
 ) {
     var genreExpanded by remember { mutableStateOf(false) }
@@ -118,6 +131,7 @@ private fun FilterBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -152,6 +166,13 @@ private fun FilterBar(
                 )
             }
         }
+
+        SortDirectionChip(
+            direction = sortDirection,
+            isDefault = sortDirection == selectedSort.defaultDirection,
+            onToggle = onSortDirectionToggle,
+        )
+        MinimumRatingChip(minimumRating, onMinimumRatingSelect)
 
         // Quality
         FilterChipDropdown(

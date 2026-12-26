@@ -9,6 +9,18 @@
     <string name="browse_no_more_matches_yet">The last few pages had nothing that matches your filters and browsing settings.</string>
     <string name="browse_keep_looking">Keep looking</string>
 
+    <!-- Browse filters -->
+    <string name="browse_sort_ascending">Ascending order, tap to reverse</string>
+    <string name="browse_sort_descending">Descending order, tap to reverse</string>
+    <string name="browse_min_rating_any">Any rating</string>
+    <string name="browse_min_rating_value">★ %1$d+</string>
+    <string name="browse_show_sort_trending">Trending</string>
+    <string name="browse_show_sort_popularity">Popularity</string>
+    <string name="browse_show_sort_updated">Updated</string>
+    <string name="browse_show_sort_rating">Rating</string>
+    <string name="browse_show_sort_year">Year</string>
+    <string name="browse_show_sort_name">Name</string>
+
     <!-- Browsing settings -->
     <string name="browse_settings_title">Browsing</string>
     <string name="browse_settings_back">Back</string>

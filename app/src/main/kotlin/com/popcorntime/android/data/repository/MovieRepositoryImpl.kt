@@ -2,7 +2,7 @@ package com.popcorntime.android.data.repository
 
 import com.popcorntime.android.data.api.JackettApiService
 import com.popcorntime.android.data.api.MovieApiService
-import com.popcorntime.android.data.api.applyClientSideFilters
+import com.popcorntime.android.data.api.filterByQuality
 import com.popcorntime.android.data.api.toDomain
 import com.popcorntime.android.data.api.toMovieTorrent
 import com.popcorntime.android.data.db.dao.BookmarkedDao
@@ -66,7 +66,7 @@ class MovieRepositoryImpl @Inject constructor(
             }
         }
         // Fall through to the Butter / popcorn-ru mirrors (same servers popcorn-desktop uses).
-        // quality / minimumRating have no server-side equivalent → filtered client-side.
+        // quality has no server-side equivalent → filtered client-side.
         // rawCount carries the pre-filter page size so pagination doesn't stop early
         // when a whole server page gets filtered out.
         val page = api.listMovies(filter)
@@ -74,7 +74,7 @@ class MovieRepositoryImpl @Inject constructor(
             .filter { it.imdbId.isNotBlank() || it.id.isNotBlank() }
             .map { it.toDomain() }
         MoviePage(
-            movies = movies.applyClientSideFilters(filter.quality, filter.minimumRating),
+            movies = movies.filterByQuality(filter.quality),
             rawCount = page.size,
         )
     }

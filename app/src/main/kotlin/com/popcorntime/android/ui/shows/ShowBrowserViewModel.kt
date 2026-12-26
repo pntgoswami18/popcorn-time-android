@@ -9,6 +9,8 @@ import com.popcorntime.android.domain.model.LibraryContentType
 import com.popcorntime.android.domain.model.LibraryItem
 import com.popcorntime.android.domain.model.Show
 import com.popcorntime.android.domain.model.ShowFilter
+import com.popcorntime.android.domain.model.ShowSort
+import com.popcorntime.android.domain.model.SortDirection
 import com.popcorntime.android.domain.repository.LibraryRepository
 import com.popcorntime.android.domain.repository.ShowRepository
 import com.popcorntime.android.ui.browse.BrowsePage
@@ -30,7 +32,10 @@ data class ShowBrowserUiState(
     val paging: BrowsePagerState<Show> = BrowsePagerState(isBusy = true),
     val searchQuery: String = "",
     val selectedGenre: String = "All Genre",
-    val selectedSort: String = "trending",
+    val selectedSort: ShowSort = ShowSort.TRENDING,
+    val sortDirection: SortDirection = ShowSort.TRENDING.defaultDirection,
+    /** On the 0-10 scale; 0 means any. */
+    val minimumRating: Int = 0,
     /** Watched titles to dim. */
     val fadedIds: Set<String> = emptySet(),
     val bookmarkedIds: Set<String> = emptySet(),
@@ -49,6 +54,7 @@ class ShowBrowserViewModel @Inject constructor(
     private val pager = BrowsePager<Show>(viewModelScope, keyOf = { it.imdbId })
     /** Null until the screen says which catalogue it shows. */
     private var contentType: ContentType? = null
+    private val minimumRating = MutableStateFlow(0)
     private var searchDebounceJob: Job? = null
 
     init {
@@ -77,7 +83,8 @@ class ShowBrowserViewModel @Inject constructor(
         val state = _uiState.value
         val filter = ShowFilter(
             genre = state.selectedGenre,
-            sortBy = state.selectedSort,
+            sort = state.selectedSort,
+            direction = state.sortDirection,
             keywords = state.searchQuery,
             type = type,
         )
@@ -100,9 +107,18 @@ class ShowBrowserViewModel @Inject constructor(
         reload()
     }
 
-    fun onSortSelect(sort: String) {
-        _uiState.update { it.copy(selectedSort = sort) }
+    fun onSortSelect(sort: ShowSort) {
+        _uiState.update { it.copy(selectedSort = sort, sortDirection = sort.defaultDirection) }
         reload()
+    }
+
+    fun onSortDirectionToggle() {
+        _uiState.update { it.copy(sortDirection = it.sortDirection.reversed()) }
+        reload()
+    }
+
+    fun onMinimumRatingSelect(rating: Int) {
+        minimumRating.value = rating
     }
 
     fun toggleBookmark(imdbId: String) {
@@ -132,13 +148,15 @@ class ShowBrowserViewModel @Inject constructor(
             combine(
                 libraryRepository.observeWatched(),
                 browserPrefsStore.watchedDisplayShows,
-            ) { watched, display ->
+                minimumRating,
+            ) { watched, display, minRating ->
                 BrowseVisibility(
                     watchedIds = watched.map { it.imdbId }.toSet(),
                     watchedDisplay = display,
+                    minimumRating = minRating,
                 )
             }.distinctUntilChanged().collect { visibility ->
-                _uiState.update { it.copy(fadedIds = visibility.fadedIds) }
+                _uiState.update { it.copy(fadedIds = visibility.fadedIds, minimumRating = visibility.minimumRating) }
                 pager.setVisibility(visibility::allows)
             }
         }

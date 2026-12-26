@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.Flow
 /**
  * One page of browse/search results.
  *
- * @param movies the page after client-side filters (quality/min-rating) ran.
+ * @param movies the page after the client-side quality filter ran.
  * @param rawCount how many movies the server actually returned for this page,
  *   BEFORE client-side filtering. Pagination must key off this: a page can
  *   filter down to empty while the server still has more pages.

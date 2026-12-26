@@ -54,6 +54,16 @@ class BrowseVisibilityTest {
     }
 
     @Test
+    fun `the minimum rating is inclusive and drops unrated titles`() {
+        val rule = BrowseVisibility(minimumRating = 7)
+        assertTrue(rule.allows(testMovie("tt1", rating = 7.0)))
+        assertTrue(rule.allows(testShow("tt1", rating = 7.0)))
+        assertFalse(rule.allows(testMovie("tt1", rating = 6.9)))
+        assertFalse(rule.allows(testShow("tt1", rating = 0.0)))
+        assertTrue(BrowseVisibility(minimumRating = 0).allows(testShow("tt1", rating = 0.0)))
+    }
+
+    @Test
     fun `the age limit does not touch shows`() {
         assertTrue(BrowseVisibility(maxContentRating = ContentRating.G).allows(testShow("tt1")))
     }
