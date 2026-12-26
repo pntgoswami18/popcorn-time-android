@@ -24,7 +24,8 @@ data class SubtitleSettingsUiState(
     val error: String? = null,
     val preferredLanguages: List<String> = listOf("en"),
     val autoSelect: Boolean = false,
-    val style: SubtitleStyle = SubtitleStyle(),
+    /** Null until the user customises it: the system's caption style applies. */
+    val style: SubtitleStyle? = null,
     /** The user's custom API key as stored in DataStore (empty = using build-time default). */
     val customApiKey: String = "",
 )
@@ -105,10 +106,9 @@ class SubtitleSettingsViewModel @Inject constructor(
     }
 
     fun saveLanguages(languages: List<String>) {
-        viewModelScope.launch {
-            osTokenStore.savePreferredLanguages(languages)
-            _uiState.update { it.copy(preferredLanguages = languages) }
-        }
+        // State first: the next tap builds on it and must not wait for the write.
+        _uiState.update { it.copy(preferredLanguages = languages) }
+        viewModelScope.launch { osTokenStore.savePreferredLanguages(languages) }
     }
 
     fun setAutoSelect(enabled: Boolean) {

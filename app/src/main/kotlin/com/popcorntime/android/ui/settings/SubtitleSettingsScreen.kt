@@ -172,7 +172,7 @@ fun SubtitleSettingsScreen(
 
             // ── Appearance (always visible) ───────────────────────────────────
             HorizontalDivider()
-            SubtitleStyleSection(style = state.style, onChange = viewModel::setStyle)
+            SubtitleStyleSection(saved = state.style, onChange = viewModel::setStyle)
 
             Spacer(Modifier.height(16.dp))
         }

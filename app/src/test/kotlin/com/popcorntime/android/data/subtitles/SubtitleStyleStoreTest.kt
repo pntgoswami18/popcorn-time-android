@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class SubtitleStyleStoreTest {
@@ -23,6 +24,13 @@ class SubtitleStyleStoreTest {
 
     private val dataStore = FakeDataStore()
     private val store = SubtitleStyleStore(dataStore)
+
+    @Test
+    fun `nothing saved is not the same as the default style`() = runTest {
+        assertNull(store.observeStyle().first())
+        store.saveStyle(SubtitleStyle())
+        assertEquals(SubtitleStyle(), store.observeStyle().first())
+    }
 
     @Test
     fun `every field survives a round trip`() = runTest {

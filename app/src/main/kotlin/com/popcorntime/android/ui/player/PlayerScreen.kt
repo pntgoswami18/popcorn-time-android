@@ -30,10 +30,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import androidx.media3.common.TrackGroup
-import androidx.media3.common.TrackSelectionOverride
-import androidx.media3.common.TrackSelectionParameters
-import androidx.media3.common.Tracks
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
@@ -112,28 +109,25 @@ fun PlayerScreen(
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
 
-        // Determine stream URL: local file or torrent stream
-        val effectiveStreamUrl = localUri ?: uiState.streamUrl
-            ?: (streamState as? StreamState.Ready)?.streamUrl
-
-        if (localUri != null) {
-            // Local file player
-            if (effectiveStreamUrl != null) {
-                ExoPlayerView(
-                    streamUrl = effectiveStreamUrl,
-                    subtitle = subtitleState,
-                    subtitleStyle = subtitleStyle,
-                    viewModel = viewModel,
-                    playbackController = viewModel.playbackController,
-                    resizeMode = resizeMode,
-                )
-            }
+        // Not the localUri argument: the queue may have moved on from it to a torrent.
+        val localStreamUrl = uiState.streamUrl
+        if (localStreamUrl != null) {
+            ExoPlayerView(
+                itemKey = uiState.itemKey,
+                streamUrl = localStreamUrl,
+                subtitle = subtitleState,
+                subtitleStyle = subtitleStyle,
+                viewModel = viewModel,
+                playbackController = viewModel.playbackController,
+                resizeMode = resizeMode,
+            )
         } else {
             when (val s = streamState) {
                 is StreamState.Idle -> LoadingIndicator()
                 is StreamState.Buffering -> BufferingOverlay(s.progress, s.downloadSpeed, s.seeds, s.peers)
                 is StreamState.Ready -> {
                     ExoPlayerView(
+                        itemKey = uiState.itemKey,
                         streamUrl = s.streamUrl,
                         subtitle = subtitleState,
                         subtitleStyle = subtitleStyle,
@@ -225,6 +219,7 @@ fun PlayerScreen(
                 SubtitlePicker(
                     subtitles = subtitleState.subtitles,
                     selectedSubtitle = subtitleState.selected,
+                    isOff = subtitleState.selected == null && subtitleState.textTrack == TextTrackChoice.OFF,
                     isLoading = subtitleState.isLoading,
                     onSelect = viewModel::selectSubtitle,
                     onImportFromDevice = viewModel::loadCustomSubtitle,
@@ -288,26 +283,24 @@ fun PlayerScreen(
     }
 }
 
-/** Marks the track of a subtitle file we added, as opposed to one embedded in the video. */
-private const val EXTERNAL_SUBTITLE_ID = "external-subtitle:"
-
-@OptIn(UnstableApi::class)
-private fun TrackGroup.isExternalSubtitle(): Boolean =
-    type == C.TRACK_TYPE_TEXT && getFormat(0).id?.contains(EXTERNAL_SUBTITLE_ID) == true
-
 @OptIn(UnstableApi::class)
 @Composable
 private fun ExoPlayerView(
+    itemKey: Int,
     streamUrl: String,
     subtitle: SubtitleSessionState,
-    subtitleStyle: SubtitleStyle,
+    subtitleStyle: SubtitleStyle?,
     viewModel: PlayerViewModel,
     playbackController: PlaybackController,
     resizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT,
 ) {
     val context = LocalContext.current
     var playbackStarted by remember { mutableStateOf(false) }
-    var loadedStreamUrl by remember { mutableStateOf<String?>(null) }
+    /** Item key and URL of what the player has loaded. */
+    var loadedItem by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    /** Where to start the next item to load. */
+    var startPositionMs by remember { mutableLongStateOf(0L) }
+    val currentStyle by rememberUpdatedState(subtitleStyle)
     val subtitleUrl = subtitle.url
     val exoPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
@@ -332,7 +325,15 @@ private fun ExoPlayerView(
             when (cmd) {
                 is PlaybackCommand.Play -> exoPlayer.play()
                 is PlaybackCommand.Pause -> exoPlayer.pause()
-                is PlaybackCommand.SeekTo -> exoPlayer.seekTo(cmd.positionMs)
+                is PlaybackCommand.SeekTo ->
+                    if (loadedItem?.first == viewModel.uiState.value.itemKey) {
+                        exoPlayer.seekTo(cmd.positionMs)
+                    } else {
+                        // The queue advanced while the UI was stopped: this is meant for the new
+                        // item, but the player still holds the previous one.
+                        startPositionMs = cmd.positionMs
+                        playbackController.updatePosition(cmd.positionMs, 0L, false)
+                    }
                 is PlaybackCommand.Stop -> exoPlayer.stop()
             }
         }
@@ -353,70 +354,47 @@ private fun ExoPlayerView(
         onDispose { exoPlayer.removeListener(listener) }
     }
 
-    // Rebuild media item when stream or subtitle changes
-    LaunchedEffect(streamUrl, subtitleUrl) {
+    val trackChoices = remember { TrackChoices(exoPlayer, viewModel::onTextTrackChosenInPlayer) }
+    DisposableEffect(exoPlayer) {
+        exoPlayer.addListener(trackChoices)
+        onDispose { exoPlayer.removeListener(trackChoices) }
+    }
+
+    // Rebuild media item when the item, stream or subtitle changes
+    LaunchedEffect(itemKey, streamUrl, subtitleUrl) {
         val isLocalUri = streamUrl.startsWith("content://") || streamUrl.startsWith("file://")
         val mediaItemBuilder = MediaItem.Builder().setUri(streamUrl)
         if (subtitleUrl != null && !isLocalUri) {
+            val shown = subtitle.textTrack == TextTrackChoice.EXTERNAL
             val subtitleConfiguration = MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(subtitleUrl))
                 .setId(EXTERNAL_SUBTITLE_ID + subtitleUrl)
                 .setMimeType(subtitle.mimeType)
-                .setSelectionFlags(androidx.media3.common.C.SELECTION_FLAG_DEFAULT)
+                .setSelectionFlags(if (shown) C.SELECTION_FLAG_DEFAULT else 0)
                 .build()
             mediaItemBuilder.setSubtitleConfigurations(listOf(subtitleConfiguration))
         }
-        if (streamUrl != loadedStreamUrl) {
-            loadedStreamUrl = streamUrl
+        val item = itemKey to streamUrl
+        if (item != loadedItem) {
+            loadedItem = item
             playbackStarted = false
-            exoPlayer.setMediaItem(mediaItemBuilder.build())
+            trackChoices.onNewItem()
+            exoPlayer.setMediaItem(mediaItemBuilder.build(), startPositionMs)
+            startPositionMs = 0L
             exoPlayer.prepare()
         } else {
             // Only the subtitle changed: carry on from the same position. playWhenReady is
             // untouched by setMediaItem, so a paused video stays paused.
             val wasStopped = exoPlayer.playbackState == Player.STATE_IDLE && exoPlayer.playerError == null
+            trackChoices.onReload()
             exoPlayer.setMediaItem(mediaItemBuilder.build(), exoPlayer.currentPosition)
             if (!wasStopped) exoPlayer.prepare()
         }
     }
 
-    // Show the subtitle file that was just applied, even if the video has a default embedded
-    // track or the user turned text off earlier. Later choices in the player's own menu win.
-    DisposableEffect(exoPlayer, subtitleUrl, subtitle.revision) {
-        fun selectExternal(tracks: Tracks): Boolean {
-            val group = tracks.groups.firstOrNull {
-                it.mediaTrackGroup.isExternalSubtitle() &&
-                    it.mediaTrackGroup.getFormat(0).id?.endsWith(EXTERNAL_SUBTITLE_ID + subtitleUrl) == true
-            } ?: return false
-            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                .setIgnoredTextSelectionFlags(0)
-                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
-                .build()
-            return true
-        }
-
-        val listener = object : Player.Listener {
-            override fun onTracksChanged(tracks: Tracks) {
-                if (selectExternal(tracks)) exoPlayer.removeListener(this)
-            }
-        }
-        if (subtitleUrl != null && !selectExternal(exoPlayer.currentTracks)) {
-            exoPlayer.addListener(listener)
-        }
-        onDispose { exoPlayer.removeListener(listener) }
-    }
-
-    // Tell the ViewModel when the user picks a text track in the player's own menu
-    DisposableEffect(exoPlayer) {
-        val listener = object : Player.Listener {
-            override fun onTrackSelectionParametersChanged(parameters: TrackSelectionParameters) {
-                val chosen = parameters.ignoredTextSelectionFlags != 0 ||
-                    parameters.overrides.keys.any { it.type == C.TRACK_TYPE_TEXT && !it.isExternalSubtitle() }
-                if (chosen) viewModel.onTextTrackChosenInPlayer()
-            }
-        }
-        exoPlayer.addListener(listener)
-        onDispose { exoPlayer.removeListener(listener) }
+    // Follow the choice made in the app. Later choices in the player's own menu win.
+    DisposableEffect(trackChoices, itemKey, subtitleUrl, subtitle.revision) {
+        trackChoices.applyText(subtitle.textTrack, subtitleUrl)
+        onDispose {}
     }
 
     // Playback completion listener
@@ -447,6 +425,14 @@ private fun ExoPlayerView(
         factory = { ctx ->
             PlayerView(ctx).apply {
                 player = exoPlayer
+                // Added after the view's own listener, so this replaces the cues it has just set.
+                exoPlayer.addListener(object : Player.Listener {
+                    override fun onCues(cueGroup: CueGroup) {
+                        if (currentStyle != null) {
+                            subtitleView?.setCues(cueGroup.cues.map { it.withoutOverriddenStyles() })
+                        }
+                    }
+                })
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -461,9 +447,13 @@ private fun ExoPlayerView(
             playerView.resizeMode = resizeMode
             playerView.subtitleView?.apply {
                 applyStyle(subtitleStyle)
-                setFractionalTextSize(
-                    SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * subtitleStyle.fontSizeMultiplier,
-                )
+                if (subtitleStyle == null) {
+                    setUserDefaultTextSize()
+                } else {
+                    setFractionalTextSize(
+                        SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * subtitleStyle.fontSizeMultiplier,
+                    )
+                }
             }
         },
         modifier = Modifier.fillMaxSize(),
@@ -508,6 +498,7 @@ private fun CountdownOverlay(
 private fun SubtitlePicker(
     subtitles: List<Subtitle>,
     selectedSubtitle: Subtitle?,
+    isOff: Boolean,
     isLoading: Boolean,
     onSelect: (Subtitle?) -> Unit,
     onImportFromDevice: (android.net.Uri) -> Unit,
@@ -530,7 +521,7 @@ private fun SubtitlePicker(
                 item {
                     SubtitleRow(
                         label = "None",
-                        isSelected = selectedSubtitle == null,
+                        isSelected = isOff,
                         onClick = { onSelect(null) },
                     )
                 }
