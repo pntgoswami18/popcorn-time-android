@@ -21,6 +21,8 @@ import com.popcorntime.android.domain.model.Show
 import com.popcorntime.android.domain.model.ShowFilter
 import com.popcorntime.android.domain.model.TorrentSource
 import com.popcorntime.android.domain.repository.ShowRepository
+import io.ktor.client.plugins.ClientRequestException
+import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.Flow
@@ -46,6 +48,10 @@ class ShowRepositoryImpl @Inject constructor(
             Result.success(api.listShows(filter).map { it.toSummaryDomain(isAnime) })
         } catch (e: CancellationException) {
             throw e
+        } catch (e: ClientRequestException) {
+            // Mirrors answer 404 for a page past the end of the catalogue.
+            if (e.response.status == HttpStatusCode.NotFound) Result.success(emptyList())
+            else Result.failure(e)
         } catch (e: Exception) {
             Result.failure(e)
         }

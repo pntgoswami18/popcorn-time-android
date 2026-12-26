@@ -2,8 +2,10 @@ package com.popcorntime.android.ui.shows
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -16,6 +18,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -25,8 +28,14 @@ import com.popcorntime.android.R
 import com.popcorntime.android.domain.model.ContentType
 import com.popcorntime.android.domain.model.SHOW_GENRES
 import com.popcorntime.android.domain.model.Show
-
-val SHOW_SORT_OPTIONS = listOf("trending", "popularity", "updated", "rating", "year")
+import com.popcorntime.android.domain.model.ShowSort
+import com.popcorntime.android.domain.model.SortDirection
+import com.popcorntime.android.ui.browse.BrowseEmptyState
+import com.popcorntime.android.ui.browse.BrowsePagerState
+import com.popcorntime.android.ui.browse.LoadMoreEffect
+import com.popcorntime.android.ui.browse.MinimumRatingChip
+import com.popcorntime.android.ui.browse.SortDirectionChip
+import com.popcorntime.android.ui.browse.browseFooter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,30 +82,28 @@ fun ShowBrowserScreen(
             ShowFilterBar(
                 selectedGenre = state.selectedGenre,
                 selectedSort = state.selectedSort,
+                sortDirection = state.sortDirection,
+                minimumRating = state.minimumRating,
                 // The popcorn anime catalog has no genre filter (matches desktop)
                 showGenre = contentType == ContentType.SHOW,
                 onGenreSelect = viewModel::onGenreSelect,
                 onSortSelect = viewModel::onSortSelect,
+                onSortDirectionToggle = viewModel::onSortDirectionToggle,
+                onMinimumRatingSelect = viewModel::onMinimumRatingSelect,
             )
             when {
-                state.isLoading -> Box(Modifier.fillMaxSize(), Alignment.Center) {
+                state.paging.isLoading -> Box(Modifier.fillMaxSize(), Alignment.Center) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
-                state.error != null -> Column(
-                    Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally
-                ) {
-                    Text(state.error!!, color = MaterialTheme.colorScheme.error)
-                    Spacer(Modifier.height(12.dp))
-                    Button(onClick = { viewModel.loadShows(reset = true) }) { Text("Retry") }
-                }
+                state.paging.items.isEmpty() -> BrowseEmptyState(state.paging, onResume = viewModel::resumeLoading)
                 else -> ShowGrid(
-                    shows = state.shows,
-                    watchedIds = state.watchedIds,
+                    paging = state.paging,
+                    fadedIds = state.fadedIds,
                     bookmarkedIds = state.bookmarkedIds,
-                    isLoadingMore = state.isLoadingMore,
                     onShowClick = onShowClick,
                     onBookmarkClick = viewModel::toggleBookmark,
-                    onLoadMore = { viewModel.loadShows() },
+                    onLoadMore = viewModel::loadMore,
+                    onResume = viewModel::resumeLoading,
                 )
             }
         }
@@ -106,16 +113,23 @@ fun ShowBrowserScreen(
 @Composable
 private fun ShowFilterBar(
     selectedGenre: String,
-    selectedSort: String,
+    selectedSort: ShowSort,
+    sortDirection: SortDirection,
+    minimumRating: Int,
     showGenre: Boolean,
     onGenreSelect: (String) -> Unit,
-    onSortSelect: (String) -> Unit,
+    onSortSelect: (ShowSort) -> Unit,
+    onSortDirectionToggle: () -> Unit,
+    onMinimumRatingSelect: (Int) -> Unit,
 ) {
     var genreExpanded by remember { mutableStateOf(false) }
     var sortExpanded by remember { mutableStateOf(false) }
 
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (showGenre) Box {
@@ -135,45 +149,50 @@ private fun ShowFilterBar(
         }
         Box {
             FilterChip(
-                selected = selectedSort != "trending",
+                selected = selectedSort != ShowSort.TRENDING,
                 onClick = { sortExpanded = true },
-                label = { Text(selectedSort.replaceFirstChar { it.uppercase() }, maxLines = 1) },
+                label = { Text(stringResource(selectedSort.labelRes), maxLines = 1) },
             )
             DropdownMenu(expanded = sortExpanded, onDismissRequest = { sortExpanded = false }) {
-                SHOW_SORT_OPTIONS.forEach { sort ->
+                ShowSort.entries.forEach { sort ->
                     DropdownMenuItem(
-                        text = { Text(sort.replaceFirstChar { it.uppercase() }) },
+                        text = { Text(stringResource(sort.labelRes)) },
                         onClick = { onSortSelect(sort); sortExpanded = false },
                     )
                 }
             }
         }
+        SortDirectionChip(
+            direction = sortDirection,
+            isDefault = sortDirection == selectedSort.defaultDirection,
+            onToggle = onSortDirectionToggle,
+        )
+        MinimumRatingChip(minimumRating, onMinimumRatingSelect)
     }
 }
 
+private val ShowSort.labelRes: Int
+    get() = when (this) {
+        ShowSort.TRENDING -> R.string.browse_show_sort_trending
+        ShowSort.POPULARITY -> R.string.browse_show_sort_popularity
+        ShowSort.UPDATED -> R.string.browse_show_sort_updated
+        ShowSort.RATING -> R.string.browse_show_sort_rating
+        ShowSort.YEAR -> R.string.browse_show_sort_year
+        ShowSort.NAME -> R.string.browse_show_sort_name
+    }
+
 @Composable
 private fun ShowGrid(
-    shows: List<Show>,
-    watchedIds: Set<String>,
+    paging: BrowsePagerState<Show>,
+    fadedIds: Set<String>,
     bookmarkedIds: Set<String>,
-    isLoadingMore: Boolean,
     onShowClick: (String) -> Unit,
     onBookmarkClick: (String) -> Unit,
     onLoadMore: () -> Unit,
+    onResume: () -> Unit,
 ) {
     val gridState = rememberLazyGridState()
-    val shouldLoadMore by remember {
-        derivedStateOf {
-            when {
-                shows.isEmpty() || isLoadingMore -> false
-                else -> {
-                    val last = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                    last >= shows.size - 6
-                }
-            }
-        }
-    }
-    LaunchedEffect(shouldLoadMore) { if (shouldLoadMore) onLoadMore() }
+    LoadMoreEffect(gridState, paging.items.size, paging.isBusy, onLoadMore)
 
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 130.dp),
@@ -183,10 +202,10 @@ private fun ShowGrid(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        items(shows, key = { it.imdbId }) { show ->
+        items(paging.items, key = { it.imdbId }) { show ->
             ShowCard(
                 show = show,
-                isWatched = show.imdbId in watchedIds,
+                isFaded = show.imdbId in fadedIds,
                 isBookmarked = show.imdbId in bookmarkedIds,
                 onClick = {
                     ShowCache.put(show)
@@ -195,21 +214,14 @@ private fun ShowGrid(
                 onBookmarkClick = { onBookmarkClick(show.imdbId) },
             )
         }
-        if (isLoadingMore) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp),
-                        color = MaterialTheme.colorScheme.primary)
-                }
-            }
-        }
+        browseFooter(paging, onResume)
     }
 }
 
 @Composable
 fun ShowCard(
     show: Show,
-    isWatched: Boolean,
+    isFaded: Boolean,
     isBookmarked: Boolean,
     onClick: () -> Unit,
     onBookmarkClick: () -> Unit,
@@ -228,7 +240,7 @@ fun ShowCard(
             error = painterResource(R.drawable.posterholder),
             modifier = Modifier.fillMaxSize(),
         )
-        if (isWatched) {
+        if (isFaded) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)))
         }
         Box(

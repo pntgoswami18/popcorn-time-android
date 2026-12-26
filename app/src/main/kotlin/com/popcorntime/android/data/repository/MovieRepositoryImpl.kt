@@ -2,7 +2,7 @@ package com.popcorntime.android.data.repository
 
 import com.popcorntime.android.data.api.JackettApiService
 import com.popcorntime.android.data.api.MovieApiService
-import com.popcorntime.android.data.api.applyClientSideFilters
+import com.popcorntime.android.data.api.filterByQuality
 import com.popcorntime.android.data.api.toDomain
 import com.popcorntime.android.data.api.toMovieTorrent
 import com.popcorntime.android.data.db.dao.BookmarkedDao
@@ -39,6 +39,8 @@ class MovieRepositoryImpl @Inject constructor(
                 val query = filter.queryTerm.ifBlank { filter.genre.takeIf { it != "All Genre" } ?: "popular" }
                 val results = jackettApi.searchMovies(query, apiKey, baseUrl)
                 if (results.isNotEmpty()) {
+                    // Jackett search has no paging: every page would repeat the same results.
+                    if (filter.page > 1) return@safeRunCatching MoviePage(movies = emptyList(), rawCount = 0)
                     val movies = results.map { dto ->
                         val torrent = dto.toMovieTorrent()
                         Movie(
@@ -64,15 +66,16 @@ class MovieRepositoryImpl @Inject constructor(
             }
         }
         // Fall through to the Butter / popcorn-ru mirrors (same servers popcorn-desktop uses).
-        // quality / minimumRating have no server-side equivalent → filtered client-side.
+        // quality has no server-side equivalent → filtered client-side.
         // rawCount carries the pre-filter page size so pagination doesn't stop early
         // when a whole server page gets filtered out.
-        val raw = api.listMovies(filter)
+        val page = api.listMovies(filter)
+        val movies = page
             .filter { it.imdbId.isNotBlank() || it.id.isNotBlank() }
             .map { it.toDomain() }
         MoviePage(
-            movies = raw.applyClientSideFilters(filter.quality, filter.minimumRating),
-            rawCount = raw.size,
+            movies = movies.filterByQuality(filter.quality),
+            rawCount = page.size,
         )
     }
 

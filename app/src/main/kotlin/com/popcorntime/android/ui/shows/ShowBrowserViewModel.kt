@@ -3,39 +3,41 @@ package com.popcorntime.android.ui.shows
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.popcorntime.android.data.preferences.BrowserPrefsStore
+import com.popcorntime.android.domain.model.BrowseVisibility
 import com.popcorntime.android.domain.model.ContentType
 import com.popcorntime.android.domain.model.LibraryContentType
 import com.popcorntime.android.domain.model.LibraryItem
 import com.popcorntime.android.domain.model.Show
 import com.popcorntime.android.domain.model.ShowFilter
+import com.popcorntime.android.domain.model.ShowSort
+import com.popcorntime.android.domain.model.SortDirection
 import com.popcorntime.android.domain.repository.LibraryRepository
 import com.popcorntime.android.domain.repository.ShowRepository
+import com.popcorntime.android.ui.browse.BrowsePage
+import com.popcorntime.android.ui.browse.BrowsePager
+import com.popcorntime.android.ui.browse.BrowsePagerState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class ShowBrowserUiState(
-    val shows: List<Show> = emptyList(),
-    val isLoading: Boolean = false,
-    val isLoadingMore: Boolean = false,
-    val error: String? = null,
-    val currentPage: Int = 1,
-    val hasMore: Boolean = true,
+    val paging: BrowsePagerState<Show> = BrowsePagerState(isBusy = true),
     val searchQuery: String = "",
     val selectedGenre: String = "All Genre",
-    val selectedSort: String = "trending",
-    val watchedIds: Set<String> = emptySet(),
+    val selectedSort: ShowSort = ShowSort.TRENDING,
+    val sortDirection: SortDirection = ShowSort.TRENDING.defaultDirection,
+    /** On the 0-10 scale; 0 means any. */
+    val minimumRating: Int = 0,
+    /** Watched titles to dim. */
+    val fadedIds: Set<String> = emptySet(),
     val bookmarkedIds: Set<String> = emptySet(),
 )
 
@@ -49,80 +51,45 @@ class ShowBrowserViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(ShowBrowserUiState())
     val uiState: StateFlow<ShowBrowserUiState> = _uiState.asStateFlow()
 
-    private var contentType: ContentType = ContentType.SHOW
+    private val pager = BrowsePager<Show>(viewModelScope, keyOf = { it.imdbId })
+    /** Null until the screen says which catalogue it shows. */
+    private var contentType: ContentType? = null
+    private val minimumRating = MutableStateFlow(0)
     private var searchDebounceJob: Job? = null
-    private var observingState = false
 
-    val watchedIds: StateFlow<Set<String>> = libraryRepository.observeWatched()
-        .map { items -> items.map { it.imdbId }.toSet() }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
-
-    val hideWatched: StateFlow<Boolean> = browserPrefsStore.hideWatchedShows
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
-
-    fun applyFilters(shows: List<Show>): List<Show> {
-        if (!hideWatched.value) return shows
-        return shows.filter { it.imdbId !in watchedIds.value }
+    init {
+        observePager()
+        observeVisibility()
+        observeBookmarked()
     }
 
+    /** Runs each time the screen appears; only loads if there is nothing for [type] yet. */
     fun init(type: ContentType) {
-        if (contentType == type && _uiState.value.shows.isNotEmpty()) return
+        val paging = pager.state.value
+        if (contentType == type && (paging.isBusy || paging.items.isNotEmpty())) return
         contentType = type
-        loadShows(reset = true)
-        if (!observingState) {
-            observingState = true
-            observeState()
-        }
+        reload()
     }
 
-    fun loadShows(reset: Boolean = false) {
+    /** The grid's end is near. */
+    fun loadMore() = pager.loadMore()
+
+    /** The user asked to continue after an error or a run of pages without matches. */
+    fun resumeLoading() = pager.resume()
+
+    private fun reload() {
+        val type = contentType ?: return
+        searchDebounceJob?.cancel()
         val state = _uiState.value
-        if (state.isLoading || state.isLoadingMore) return
-        if (!reset && !state.hasMore) return
-
-        val page = if (reset) 1 else state.currentPage + 1
         val filter = ShowFilter(
-            page = page,
             genre = state.selectedGenre,
-            sortBy = state.selectedSort,
+            sort = state.selectedSort,
+            direction = state.sortDirection,
             keywords = state.searchQuery,
-            type = contentType,
+            type = type,
         )
-
-        // Set loading flag synchronously BEFORE launching the coroutine to prevent TOCTOU race
-        _uiState.update {
-            if (reset) it.copy(isLoading = true, error = null, shows = emptyList())
-            else it.copy(isLoadingMore = true, error = null)
-        }
-
-        viewModelScope.launch {
-            repository.getShows(filter).fold(
-                onSuccess = { newShows ->
-                    _uiState.update {
-                        val rawShows = if (reset) newShows else it.shows + newShows
-                        it.copy(
-                            shows = applyFilters(rawShows),
-                            isLoading = false,
-                            isLoadingMore = false,
-                            currentPage = page,
-                            hasMore = newShows.isNotEmpty(),
-                        )
-                    }
-                },
-                onFailure = { e ->
-                    val msg = e.message ?: ""
-                    if (msg.contains("404")) {
-                        _uiState.update {
-                            it.copy(isLoading = false, isLoadingMore = false, hasMore = false)
-                        }
-                    } else {
-                        _uiState.update {
-                            it.copy(isLoading = false, isLoadingMore = false,
-                                error = msg.ifBlank { "Failed to load" })
-                        }
-                    }
-                },
-            )
+        pager.reset { page ->
+            repository.getShows(filter.copy(page = page)).map { BrowsePage(it, rawCount = it.size) }
         }
     }
 
@@ -131,25 +98,32 @@ class ShowBrowserViewModel @Inject constructor(
         searchDebounceJob?.cancel()
         searchDebounceJob = viewModelScope.launch {
             delay(300)
-            loadShows(reset = true)
+            reload()
         }
     }
 
     fun onGenreSelect(genre: String) {
-        searchDebounceJob?.cancel()
         _uiState.update { it.copy(selectedGenre = genre) }
-        loadShows(reset = true)
+        reload()
     }
 
-    fun onSortSelect(sort: String) {
-        searchDebounceJob?.cancel()
-        _uiState.update { it.copy(selectedSort = sort) }
-        loadShows(reset = true)
+    fun onSortSelect(sort: ShowSort) {
+        _uiState.update { it.copy(selectedSort = sort, sortDirection = sort.defaultDirection) }
+        reload()
+    }
+
+    fun onSortDirectionToggle() {
+        _uiState.update { it.copy(sortDirection = it.sortDirection.reversed()) }
+        reload()
+    }
+
+    fun onMinimumRatingSelect(rating: Int) {
+        minimumRating.value = rating
     }
 
     fun toggleBookmark(imdbId: String) {
         viewModelScope.launch {
-            val show = _uiState.value.shows.find { it.imdbId == imdbId }
+            val show = _uiState.value.paging.items.find { it.imdbId == imdbId }
                 ?: return@launch  // can't build metadata without the show
             val metadata = LibraryItem(
                 imdbId = show.imdbId,
@@ -163,25 +137,36 @@ class ShowBrowserViewModel @Inject constructor(
         }
     }
 
-    private fun observeState() {
-        // Single source of truth: libraryRepository via the top-level watchedIds StateFlow
+    private fun observePager() {
         viewModelScope.launch {
-            watchedIds.collect { ids ->
-                _uiState.update { it.copy(watchedIds = ids) }
+            pager.state.collect { paging -> _uiState.update { it.copy(paging = paging) } }
+        }
+    }
+
+    private fun observeVisibility() {
+        viewModelScope.launch {
+            combine(
+                libraryRepository.observeWatched(),
+                browserPrefsStore.watchedDisplayShows,
+                minimumRating,
+            ) { watched, display, minRating ->
+                BrowseVisibility(
+                    watchedIds = watched.map { it.imdbId }.toSet(),
+                    watchedDisplay = display,
+                    minimumRating = minRating,
+                )
+            }.distinctUntilChanged().collect { visibility ->
+                _uiState.update { it.copy(fadedIds = visibility.fadedIds, minimumRating = visibility.minimumRating) }
+                pager.setVisibility(visibility::allows)
             }
         }
+    }
+
+    private fun observeBookmarked() {
         viewModelScope.launch {
             libraryRepository.observeFavourites().collect { items ->
                 _uiState.update { it.copy(bookmarkedIds = items.map { item -> item.imdbId }.toSet()) }
             }
-        }
-        // Re-apply filters when filter prefs change
-        viewModelScope.launch {
-            combine(hideWatched, watchedIds) { _, _ -> Unit }
-                .drop(1)   // skip the initial emission before shows are loaded
-                .collect {
-                    loadShows(reset = true)
-                }
         }
     }
 }

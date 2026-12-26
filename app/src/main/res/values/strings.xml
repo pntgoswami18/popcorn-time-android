@@ -44,4 +44,40 @@
     <string name="subtitle_background_none">None</string>
     <string name="subtitle_background_translucent">Translucent</string>
     <string name="subtitle_background_solid">Solid</string>
+    <!-- Browse grids -->
+    <string name="browse_retry">Retry</string>
+    <string name="browse_load_failed">Failed to load</string>
+    <string name="browse_load_more_failed">Couldn\'t load more titles.</string>
+    <string name="browse_no_matches">No titles match your filters and browsing settings.</string>
+    <string name="browse_no_matches_yet">Nothing found yet that matches your filters and browsing settings.</string>
+    <string name="browse_no_more_matches_yet">The last few pages had nothing that matches your filters and browsing settings.</string>
+    <string name="browse_keep_looking">Keep looking</string>
+
+    <!-- Browse filters -->
+    <string name="browse_sort_ascending">Ascending order, tap to reverse</string>
+    <string name="browse_sort_descending">Descending order, tap to reverse</string>
+    <string name="browse_min_rating_any">Any rating</string>
+    <string name="browse_min_rating_value">★ %1$d+</string>
+    <string name="browse_show_sort_trending">Trending</string>
+    <string name="browse_show_sort_popularity">Popularity</string>
+    <string name="browse_show_sort_updated">Updated</string>
+    <string name="browse_show_sort_rating">Rating</string>
+    <string name="browse_show_sort_year">Year</string>
+    <string name="browse_show_sort_name">Name</string>
+
+    <!-- Browsing settings -->
+    <string name="browse_settings_title">Browsing</string>
+    <string name="browse_settings_back">Back</string>
+    <string name="browse_watched_movies_title">Watched movies</string>
+    <string name="browse_watched_shows_title">Watched series and anime</string>
+    <string name="browse_watched_shows_summary">Applies when you mark the whole title as watched, not single episodes.</string>
+    <string name="browse_watched_show">Show normally</string>
+    <string name="browse_watched_fade">Fade</string>
+    <string name="browse_watched_hide">Hide</string>
+    <string name="browse_max_rating_title">Highest movie age rating</string>
+    <string name="browse_max_rating_summary">With a limit set, movies without a known US rating are hidden too. The limit covers the movie browser only: series and anime have no age rating data and are always shown.</string>
+    <string name="browse_max_rating_none">No limit</string>
+    <string name="browse_episode_jump_title">Open a series at</string>
+    <string name="browse_episode_jump_next">The episode after the last one you watched</string>
+    <string name="browse_episode_jump_first_unwatched">The first episode you haven\'t watched</string>
 </resources>
