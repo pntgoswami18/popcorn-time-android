@@ -14,8 +14,6 @@ import com.popcorntime.android.domain.model.LibraryContentType
 import com.popcorntime.android.domain.model.LibraryItem
 import com.popcorntime.android.domain.repository.LibraryRepository
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -33,10 +31,7 @@ class LibraryRepositoryImpl @Inject constructor(
     // ── Favourites ────────────────────────────────────────────────────────────
 
     override fun observeFavourites(): Flow<List<LibraryItem>> =
-        bookmarkedDao.observeAll().flatMapLatest { imdbIds ->
-            if (imdbIds.isEmpty()) flowOf(emptyList())
-            else libraryItemDao.getByIds(imdbIds).map { list -> list.map { it.toDomain() } }
-        }
+        libraryItemDao.observeBookmarked().map { list -> list.map { it.toDomain() } }
 
     override suspend fun isFavourited(imdbId: String): Boolean =
         bookmarkedDao.isBookmarked(imdbId)
@@ -55,11 +50,7 @@ class LibraryRepositoryImpl @Inject constructor(
     // ── Watchlist ─────────────────────────────────────────────────────────────
 
     override fun observeWatchlist(): Flow<List<LibraryItem>> =
-        watchlistDao.observeAll().flatMapLatest { entities ->
-            val ids = entities.map { it.imdbId }
-            if (ids.isEmpty()) flowOf(emptyList())
-            else libraryItemDao.getByIds(ids).map { list -> list.map { it.toDomain() } }
-        }
+        libraryItemDao.observeWatchlist().map { list -> list.map { it.toDomain() } }
 
     override suspend fun isInWatchlist(imdbId: String): Boolean =
         watchlistDao.isInWatchlist(imdbId)
@@ -86,10 +77,7 @@ class LibraryRepositoryImpl @Inject constructor(
     // ── Watched ───────────────────────────────────────────────────────────────
 
     override fun observeWatched(): Flow<List<LibraryItem>> =
-        watchedDao.observeAll().flatMapLatest { imdbIds ->
-            if (imdbIds.isEmpty()) flowOf(emptyList())
-            else libraryItemDao.getByIds(imdbIds).map { list -> list.map { it.toDomain() } }
-        }
+        libraryItemDao.observeWatched().map { list -> list.map { it.toDomain() } }
 
     override suspend fun isWatched(imdbId: String): Boolean =
         watchedDao.isWatched(imdbId)

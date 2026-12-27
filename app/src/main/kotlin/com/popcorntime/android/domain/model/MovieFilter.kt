@@ -4,19 +4,22 @@ data class MovieFilter(
     val page: Int = 1,
     val genre: String = "All Genre",
     val sortBy: String = "trending",
-    val orderBy: String = "desc",
+    val direction: SortDirection = SortDirection.DESCENDING,
     val quality: String = "All Quality",
-    val minimumRating: Int = 0,
     val queryTerm: String = "",
 )
 
 /** Sort options matching the Butter / popcorn-ru API (same as popcorn-desktop). */
-enum class SortOption(val apiValue: String, val label: String) {
+enum class SortOption(
+    val apiValue: String,
+    val label: String,
+    val defaultDirection: SortDirection = SortDirection.DESCENDING,
+) {
     TRENDING("trending", "Trending"),
     POPULARITY("popularity", "Popularity"),
     LAST_ADDED("last added", "Last Added"),
     YEAR("year", "Year"),
-    TITLE("title", "Title"),
+    TITLE("title", "Title", SortDirection.ASCENDING),
     RATING("rating", "Rating"),
 }
 

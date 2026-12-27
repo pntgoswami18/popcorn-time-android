@@ -1,22 +1,27 @@
 package com.popcorntime.android.ui.player
 
 import android.content.Context
-import android.content.Intent
+import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.ui.AspectRatioFrameLayout
+import com.popcorntime.android.R
 import com.popcorntime.android.data.cast.CastManager
 import com.popcorntime.android.data.cast.DlnaRenderer
 import com.popcorntime.android.data.cast.KodiPrefsStore
 import com.popcorntime.android.data.player.PlaybackPositionStore
-import com.popcorntime.android.data.remote.PlaybackCommand
 import com.popcorntime.android.data.remote.PlaybackController
 import com.popcorntime.android.data.remote.PlaybackQueue
+import com.popcorntime.android.data.subtitles.OsTokenStore
 import com.popcorntime.android.data.subtitles.Subtitle
 import com.popcorntime.android.data.subtitles.SubtitleService
+import com.popcorntime.android.data.subtitles.SubtitleStyle
+import com.popcorntime.android.data.subtitles.SubtitleStyleStore
 import com.popcorntime.android.data.torrent.TorrentEngine
-import com.popcorntime.android.data.torrent.TorrentService
+import com.popcorntime.android.data.torrent.TorrentOwner
+import com.popcorntime.android.data.torrent.TorrentSession
 import com.popcorntime.android.data.trakt.TraktScrobbleService
 import com.popcorntime.android.domain.model.CastState
 import com.popcorntime.android.domain.model.ContentType
@@ -29,36 +34,40 @@ import com.popcorntime.android.ui.movies.MovieCache
 import com.popcorntime.android.ui.shows.ShowCache
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class PlayerUiState(
-    val subtitles: List<Subtitle> = emptyList(),
-    val selectedSubtitle: Subtitle? = null,
-    val subtitleUrl: String? = null,
-    val isLoadingSubtitles: Boolean = false,
     val showSubtitlePicker: Boolean = false,
     val showCastSheet: Boolean = false,
     val castState: CastState = CastState.Idle,
     val dlnaRenderers: List<DlnaRenderer> = emptyList(),
     val kodiAddress: Pair<String, Int> = Pair("", 8080),
     val error: String? = null,
+    /** The local file being played, or null when playing the torrent stream. */
     val streamUrl: String? = null,
+    /** Changes when another item starts. Torrent streams all have the same URL, so that can't tell. */
+    val itemKey: Int = 0,
 )
 
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
     private val torrentEngine: TorrentEngine,
     private val subtitleService: SubtitleService,
+    private val osTokenStore: OsTokenStore,
+    subtitleStyleStore: SubtitleStyleStore,
     private val libraryRepository: LibraryRepository,
     private val castManager: CastManager,
     private val kodiPrefsStore: KodiPrefsStore,
@@ -66,6 +75,7 @@ class PlayerViewModel @Inject constructor(
     private val traktScrobbleService: TraktScrobbleService,
     val playbackController: PlaybackController,
     val playbackQueue: PlaybackQueue,
+    private val torrentSession: TorrentSession,
     @ApplicationContext private val context: Context,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
@@ -93,6 +103,19 @@ class PlayerViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(PlayerUiState())
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
 
+    private val subtitleSession = SubtitleSession(
+        scope = viewModelScope,
+        search = { id, season, episode -> subtitleService.searchSubtitles(id, season, episode) },
+        fetchUrl = subtitleService::getDownloadUrl,
+        autoSelectLanguages = {
+            if (osTokenStore.isAutoSelectEnabled()) osTokenStore.getPreferredLanguages() else null
+        },
+    )
+    val subtitleState: StateFlow<SubtitleSessionState> = subtitleSession.state
+
+    val subtitleStyle: StateFlow<SubtitleStyle?> = subtitleStyleStore.observeStyle()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     // Auto-play countdown
     private val _countdownSeconds = MutableStateFlow<Int?>(null)
     val countdownSeconds: StateFlow<Int?> = _countdownSeconds.asStateFlow()
@@ -109,18 +132,21 @@ class PlayerViewModel @Inject constructor(
 
     // Position save job
     private var positionSaveJob: Job? = null
-    private var resumeJob: Job? = null
+
+    /** The torrent this player started, if any. Stays null when playing a local file. */
+    private var torrentOwner: TorrentOwner? = null
 
     init {
         castManager.chromeCaster.registerSessionListener()
         if (localUri != null) {
             _uiState.update { it.copy(streamUrl = localUri) }
         } else if (imdbId.isBlank()) {
-            torrentEngine.setError("Missing content identifier")
+            showError("Missing content identifier")
         } else {
+            playbackController.updatePosition(0L, 0L, false) // still holds the last player's
             startStream()
         }
-        if (currentImdbId.isNotBlank()) loadSubtitles(currentImdbId)
+        if (currentImdbId.isNotBlank()) loadSubtitles()
         viewModelScope.launch {
             kodiPrefsStore.observeAddress().collect { addr ->
                 _uiState.update { it.copy(kodiAddress = addr) }
@@ -153,6 +179,11 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    /** For errors of this player only; the engine may be busy with someone else's torrent. */
+    private fun showError(message: String) {
+        _uiState.update { it.copy(error = message) }
+    }
+
     private fun startStream() {
         val movie = MovieCache.get(currentImdbId)
         if (movie != null) {
@@ -160,29 +191,27 @@ class PlayerViewModel @Inject constructor(
             val torrent = movie.torrents[currentQuality]
                 ?: movie.torrents.values.maxByOrNull { it.seeds }
                 ?: run {
-                    torrentEngine.setError("No torrent found for quality: $currentQuality")
+                    showError("No torrent found for quality: $currentQuality")
                     return
                 }
-            context.startForegroundService(Intent(context, TorrentService::class.java))
-            torrentEngine.startStream(torrent)
-            resumePositionAfterReady()
+            torrentOwner = torrentSession.startStream(torrent, movie.title)
             return
         }
 
         val show = ShowCache.get(currentImdbId)
         if (show == null) {
-            torrentEngine.setError("Content not found in cache")
+            showError("Content not found in cache")
             return
         }
         currentContentType = if (contentTypeStr == "anime") LibraryContentType.ANIME else LibraryContentType.SHOW
         val ep = show.episodes.firstOrNull { it.season == currentSeason && it.episode == currentEpisode }
         if (ep == null) {
-            torrentEngine.setError("Episode S${currentSeason}E${currentEpisode} not found")
+            showError("Episode S${currentSeason}E${currentEpisode} not found")
             return
         }
         val episodeTorrent = ep.torrents[currentQuality] ?: ep.torrents.values.firstOrNull()
         if (episodeTorrent == null) {
-            torrentEngine.setError("No torrent for this episode")
+            showError("No torrent for this episode")
             return
         }
         val torrent = Torrent(
@@ -196,26 +225,21 @@ class PlayerViewModel @Inject constructor(
             peers = episodeTorrent.peers,
             hash = "",
         )
-        context.startForegroundService(Intent(context, TorrentService::class.java))
-        torrentEngine.startStream(torrent)
-        resumePositionAfterReady()
+        torrentOwner = torrentSession.startStream(torrent, "${show.title} S${currentSeason}E${currentEpisode}")
     }
 
-    private fun resumePositionAfterReady() {
-        val key = positionKey()   // capture BEFORE any mutation
-        resumeJob?.cancel()
-        resumeJob = viewModelScope.launch {
-            torrentEngine.state.first { it is StreamState.Ready }.let {
-                val savedPos = playbackPositionStore.getPosition(key)
-                if (savedPos > 30_000L) {
-                    playbackController.command.tryEmit(PlaybackCommand.SeekTo(savedPos))
-                }
-                startPositionSaveLoop()
-            }
-            // Do NOT self-null resumeJob here: a rapid queue advance may have already
-            // replaced resumeJob with a new reference; nulling it here would orphan the
-            // new job and make it un-cancellable.
-        }
+    /**
+     * Where the player should start the current item. The player asks when it loads the item,
+     * because a seek command sent earlier would be lost while no player is on screen.
+     */
+    suspend fun savedStartPositionMs(): Long {
+        if (_uiState.value.streamUrl != null) return 0L // local files don't resume
+        return playbackPositionStore.getPosition(positionKey()).takeIf { it > 30_000L } ?: 0L
+    }
+
+    /** Saving starts only now, so nothing overwrites the saved position before it was used. */
+    fun onItemLoaded() {
+        if (_uiState.value.streamUrl == null) startPositionSaveLoop()
     }
 
     private fun startPositionSaveLoop() {
@@ -239,38 +263,39 @@ class PlayerViewModel @Inject constructor(
         _uiState.update { it.copy(streamUrl = uriString) }
     }
 
-    private fun loadSubtitles(id: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingSubtitles = true) }
-            val results = subtitleService.searchSubtitles(id)
-            _uiState.update { it.copy(subtitles = results, isLoadingSubtitles = false) }
-        }
+    private fun loadSubtitles() {
+        subtitleSession.load(currentImdbId, currentSeason, currentEpisode)
     }
 
     fun selectSubtitle(subtitle: Subtitle?) {
-        _uiState.update { it.copy(selectedSubtitle = subtitle, showSubtitlePicker = false, subtitleUrl = null) }
-        if (subtitle == null) return
-        viewModelScope.launch {
-            val url = subtitleService.getDownloadUrl(subtitle.fileId)
-            _uiState.update { it.copy(subtitleUrl = url) }
-        }
+        subtitleSession.select(subtitle)
+        _uiState.update { it.copy(showSubtitlePicker = false) }
     }
 
     fun loadCustomSubtitle(uri: android.net.Uri) {
-        _uiState.update {
-            it.copy(
-                subtitleUrl = uri.toString(),
-                selectedSubtitle = Subtitle(
-                    language = "Custom",
-                    fileName = "custom.srt",
-                    downloadUrl = uri.toString(),
-                    fileId = 0,
-                    label = "Custom",
-                ),
-                showSubtitlePicker = false,
-            )
-        }
+        val subtitle = Subtitle(
+            language = "Custom",
+            fileName = "custom.srt",
+            downloadUrl = uri.toString(),
+            fileId = 0,
+            label = "Custom",
+        )
+        subtitleSession.selectFile(subtitle) { displayName(uri) }
+        _uiState.update { it.copy(showSubtitlePicker = false) }
     }
+
+    /** File name of a picked document; its URI often has no extension to tell the format from. */
+    private suspend fun displayName(uri: android.net.Uri): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            context.contentResolver
+                .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+        }.getOrNull()
+    }
+
+    fun onTextTrackChosenInPlayer(choice: TextTrackChoice) = subtitleSession.onTrackChosenInPlayer(choice)
+
+    fun dismissSubtitleError() = subtitleSession.dismissError()
 
     fun toggleSubtitlePicker() {
         _uiState.update { it.copy(showSubtitlePicker = !it.showSubtitlePicker) }
@@ -283,8 +308,22 @@ class PlayerViewModel @Inject constructor(
         else castManager.dlnaDiscovery.stopDiscovery()
     }
 
+    /**
+     * The stream this player started, once it is ready. The engine's stream is not enough: next
+     * to a local file, that is a background download.
+     */
+    private fun castableStreamUrl(): String? {
+        if (_uiState.value.streamUrl != null) { // not localUri: the queue may have moved on
+            // The stream server only serves torrents.
+            Toast.makeText(context, R.string.player_cast_local_unsupported, Toast.LENGTH_LONG).show()
+            return null
+        }
+        val owner = torrentOwner ?: return null
+        return torrentSession.ifOwnedBy(owner) { (streamState.value as? StreamState.Ready)?.streamUrl }
+    }
+
     fun castToChromecast() {
-        val streamUrl = (streamState.value as? StreamState.Ready)?.streamUrl ?: return
+        val streamUrl = castableStreamUrl() ?: return
         val title = MovieCache.get(currentImdbId)?.title
             ?: ShowCache.get(currentImdbId)?.title
             ?: currentImdbId
@@ -293,20 +332,20 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun castToExternalPlayer() {
-        val streamUrl = (streamState.value as? StreamState.Ready)?.streamUrl ?: return
+        val streamUrl = castableStreamUrl() ?: return
         castManager.castToExternalPlayer(streamUrl)
         _uiState.update { it.copy(showCastSheet = false) }
     }
 
     fun castToKodi(host: String, port: Int) {
-        val streamUrl = (streamState.value as? StreamState.Ready)?.streamUrl ?: return
+        val streamUrl = castableStreamUrl() ?: return
         viewModelScope.launch { kodiPrefsStore.saveAddress(host, port) }
         castManager.castToKodi(streamUrl, host, port)
         _uiState.update { it.copy(showCastSheet = false) }
     }
 
     fun castToDlna(renderer: DlnaRenderer) {
-        val streamUrl = (streamState.value as? StreamState.Ready)?.streamUrl ?: return
+        val streamUrl = castableStreamUrl() ?: return
         castManager.castToDlna(streamUrl, renderer)
         _uiState.update { it.copy(showCastSheet = false) }
     }
@@ -318,13 +357,12 @@ class PlayerViewModel @Inject constructor(
     fun stopStream() {
         positionSaveJob?.cancel()
         positionSaveJob = null
-        resumeJob?.cancel()
-        resumeJob = null
         countdownJob?.cancel()
         countdownJob = null
         pendingNextItem = null
-        torrentEngine.stopCurrent()
-        context.stopService(Intent(context, TorrentService::class.java))
+        // Only stops what this player started: a background download keeps running.
+        torrentOwner?.let { torrentSession.release(it) }
+        torrentOwner = null
         castManager.disconnect()
         castManager.dlnaDiscovery.stopDiscovery()
     }
@@ -410,7 +448,7 @@ class PlayerViewModel @Inject constructor(
 
     private fun advanceToItem(next: com.popcorntime.android.data.remote.QueueItem) {
         if (next.magnet.isBlank()) {
-            _uiState.update { it.copy(error = "Queue item has no playable URL") }
+            showError("Queue item has no playable URL")
             return
         }
         currentImdbId = next.imdbId
@@ -418,8 +456,7 @@ class PlayerViewModel @Inject constructor(
         currentSeason = next.season
         currentEpisode = next.episode
         currentContentType = next.contentType
-        _uiState.update { it.copy(selectedSubtitle = null, subtitleUrl = null) }
-        loadSubtitles(next.imdbId)
+        loadSubtitles()
         val torrent = Torrent(
             url = next.magnet,
             magnet = next.magnet,
@@ -434,9 +471,11 @@ class PlayerViewModel @Inject constructor(
             peers = 0,
             hash = "",
         )
-        context.startForegroundService(Intent(context, TorrentService::class.java))
-        torrentEngine.startStream(torrent)
-        resumePositionAfterReady()
+        torrentOwner = torrentSession.startStream(torrent, next.title)
+        // Only now has the stream state left the previous item's Ready, so the UI can't load the
+        // old file for the new key. The position would otherwise be saved for the new item.
+        _uiState.update { it.copy(itemKey = it.itemKey + 1, streamUrl = null, error = null) }
+        playbackController.updatePosition(0L, 0L, false)
     }
 
     private fun currentProgress(): Float {
@@ -480,8 +519,8 @@ class PlayerViewModel @Inject constructor(
     override fun onCleared() {
         super.onCleared()
         positionSaveJob?.cancel()
-        resumeJob?.cancel()
         countdownJob?.cancel()
+        torrentOwner?.let { torrentSession.release(it) }
         castManager.chromeCaster.unregisterSessionListener()
         castManager.dlnaDiscovery.stopDiscovery()
         castManager.disconnect()

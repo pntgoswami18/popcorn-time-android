@@ -85,18 +85,10 @@ fun extractInfoHash(magnet: String): String =
         .find(magnet)?.groupValues?.get(1)?.uppercase().orEmpty()
 
 /**
- * Client-side filters for options the Butter API has no server-side equivalent of.
+ * Client-side, because the Butter API has no quality parameter.
  *
  * @param quality "All Quality" or a quality key like "1080p" — keeps movies having a torrent of that quality.
- * @param minimumRating 0..9 minimum rating on the 0-10 scale (rating.percentage / 10).
  */
-fun List<Movie>.applyClientSideFilters(quality: String, minimumRating: Int): List<Movie> {
-    var result = this
-    if (quality != "All Quality" && quality.isNotBlank()) {
-        result = result.filter { quality in it.torrents.keys }
-    }
-    if (minimumRating > 0) {
-        result = result.filter { it.rating >= minimumRating }
-    }
-    return result
-}
+fun List<Movie>.filterByQuality(quality: String): List<Movie> =
+    if (quality == "All Quality" || quality.isBlank()) this
+    else filter { quality in it.torrents.keys }
