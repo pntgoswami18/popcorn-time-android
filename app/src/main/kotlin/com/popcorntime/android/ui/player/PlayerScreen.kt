@@ -27,12 +27,17 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import android.content.Context
+import timber.log.Timber
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -286,6 +291,17 @@ fun PlayerScreen(
     }
 }
 
+/**
+ * The stream server holds a request until the part it asks for is downloaded, which can take
+ * far longer than the default 8 seconds.
+ */
+@OptIn(UnstableApi::class)
+private fun streamMediaSourceFactory(context: Context) = DefaultMediaSourceFactory(
+    DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory().setReadTimeoutMs(STREAM_READ_TIMEOUT_MS)),
+)
+
+private const val STREAM_READ_TIMEOUT_MS = 120_000
+
 @OptIn(UnstableApi::class)
 @Composable
 private fun ExoPlayerView(
@@ -304,7 +320,7 @@ private fun ExoPlayerView(
     val currentStyle by rememberUpdatedState(subtitleStyle)
     val subtitleUrl = subtitle.url
     val exoPlayer = remember {
-        ExoPlayer.Builder(context).build().apply {
+        ExoPlayer.Builder(context, streamMediaSourceFactory(context)).build().apply {
             playWhenReady = true
             // The torrent's own locks are released once it is fully downloaded.
             setWakeMode(C.WAKE_MODE_LOCAL)
@@ -446,6 +462,13 @@ private fun ExoPlayerView(
                 useController = true
                 setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                 setShowSubtitleButton(true)
+                setErrorMessageProvider { error ->
+                    Timber.e(error, "Playback failed")
+                    android.util.Pair.create(
+                        error.errorCode,
+                        ctx.getString(R.string.player_playback_failed, error.errorCodeName),
+                    )
+                }
                 this.resizeMode = resizeMode
             }
         },

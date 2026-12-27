@@ -144,7 +144,7 @@ class TorrentEngine @Inject constructor(
     /** Returns the absolute path of the largest video file in the current torrent, or null. */
     fun getVideoFilePath(): String? {
         val handle = run.currentHandle() ?: return null
-        return findVideoFile(handle)?.absolutePath
+        return findVideo(handle)?.file?.absolutePath
     }
 
     // ── Internal monitor loop ─────────────────────────────────────────────────
@@ -171,11 +171,12 @@ class TorrentEngine @Inject constructor(
             )
 
             val buffered = state.value is StreamState.Buffering && progress >= BUFFER_THRESHOLD
-            val videoFile = if (buffered) findVideoFile(handle) else null
+            val source = if (buffered) findVideo(handle)?.let { streamSource(generation, handle, it) } else null
+            source?.prefetchEnds()
             run.update(generation) { current ->
                 when {
-                    current is StreamState.Buffering && videoFile != null ->
-                        StreamState.Ready(streamServer.start(videoFile), dlSpeed, ulSpeed, seeds, peers, progress)
+                    current is StreamState.Buffering && source != null ->
+                        StreamState.Ready(streamServer.start(source), dlSpeed, ulSpeed, seeds, peers, progress)
                     current is StreamState.Buffering ->
                         StreamState.Buffering(progress, dlSpeed, ulSpeed, seeds, peers)
                     current is StreamState.Ready -> current.copy(
@@ -196,7 +197,22 @@ class TorrentEngine @Inject constructor(
     private fun safeIsValid(handle: TorrentHandle): Boolean =
         runCatching { handle.isValid }.getOrDefault(false)
 
-    private fun findVideoFile(handle: TorrentHandle): File? {
+    /** The video within the torrent: its place on disk and among the pieces. */
+    private class Video(val file: File, val length: Long, val offset: Long, val pieceLength: Int)
+
+    private fun streamSource(generation: Long, handle: TorrentHandle, video: Video) = TorrentStreamSource(
+        file = video.file,
+        length = video.length,
+        fileOffset = video.offset,
+        pieceLength = video.pieceLength,
+        hasPiece = { piece -> safeIsValid(handle) && runCatching { handle.havePiece(piece) }.getOrDefault(false) },
+        requestPiece = { piece, deadlineMs ->
+            if (safeIsValid(handle)) runCatching { handle.setPieceDeadline(piece, deadlineMs) }
+        },
+        isActive = { run.isCurrent(generation) && state.value !is StreamState.Error },
+    )
+
+    private fun findVideo(handle: TorrentHandle): Video? {
         if (!safeIsValid(handle)) return null
         val info = runCatching { handle.torrentFile() }.getOrNull() ?: return null
         var largestIndex = -1
@@ -212,7 +228,12 @@ class TorrentEngine @Inject constructor(
         runCatching { handle.prioritizeFiles(priorities) }
         runCatching { handle.setSequentialRange(0, info.numPieces() - 1) }
         val path = runCatching { handle.savePath() }.getOrNull() ?: return null
-        return File(path + "/" + info.files().filePath(largestIndex))
+        return Video(
+            file = File(path + "/" + info.files().filePath(largestIndex)),
+            length = largestSize,
+            offset = info.files().fileOffset(largestIndex),
+            pieceLength = info.pieceLength(),
+        )
     }
 
     // ── Alert listener ────────────────────────────────────────────────────────

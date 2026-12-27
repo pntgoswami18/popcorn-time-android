@@ -16,6 +16,8 @@
     <!-- 1: title; 2: reason from the torrent library, e.g. "No space left on device" -->
     <string name="torrent_download_failed">Download of \"%1$s\" failed: %2$s</string>
     <!-- Player -->
+    <!-- 1: technical error name -->
+    <string name="player_playback_failed">Couldn\'t play this video (%1$s)</string>
     <string name="player_cast_local_unsupported">Casting downloaded or local files isn\'t supported yet</string>
     <!-- Show detail -->
     <string name="show_detail_up_next">Up next · Season %1$d</string>
