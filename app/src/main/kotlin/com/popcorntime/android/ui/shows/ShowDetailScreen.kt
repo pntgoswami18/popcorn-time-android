@@ -39,6 +39,7 @@ import com.popcorntime.android.domain.model.Episode
 import com.popcorntime.android.domain.model.EpisodeJump
 import com.popcorntime.android.domain.model.Season
 import com.popcorntime.android.domain.model.Show
+import com.popcorntime.android.domain.model.SourceStatus
 import com.popcorntime.android.ui.settings.formatDownloadStatsLabel
 import java.text.SimpleDateFormat
 import java.util.*
@@ -201,6 +202,10 @@ private fun ShowDetailContent(
             },
             onPlayDownloaded = { uri ->
                 onPlayDownloaded(uri)
+                sheetEpisode = null
+            },
+            onRetrySources = {
+                onRetryEpisodes()
                 sheetEpisode = null
             },
             onDismiss = { sheetEpisode = null },
@@ -451,6 +456,7 @@ private fun EpisodeActionSheet(
     onDownload: (quality: String) -> Unit,
     onCancelDownload: () -> Unit,
     onPlayDownloaded: (localUri: String) -> Unit,
+    onRetrySources: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val availableQualities = episode.torrents.keys
@@ -487,11 +493,22 @@ private fun EpisodeActionSheet(
                 Icon(Icons.Default.CloudOff, null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp))
-                Column {
-                    Text("No sources available", style = MaterialTheme.typography.bodyMedium)
-                    Text("No torrents found for this episode",
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        if (show.sourceStatus == SourceStatus.FAILED) "Could not load sources"
+                        else "No sources available",
+                        style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        when (show.sourceStatus) {
+                            SourceStatus.LOADED -> "No torrents found for this episode"
+                            SourceStatus.PARTIAL -> "None found, but not every source could be reached"
+                            SourceStatus.FAILED -> "Check your connection, or the mirror servers in Settings"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (show.sourceStatus != SourceStatus.LOADED) {
+                    TextButton(onClick = onRetrySources) { Text("Retry") }
                 }
             }
         } else {

@@ -3,9 +3,9 @@ package com.popcorntime.android.data.api
 import com.popcorntime.android.domain.model.EpisodeTorrent
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
+import io.ktor.client.plugins.expectSuccess
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
-import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -29,16 +29,13 @@ class NyaaApiService @Inject constructor(private val client: HttpClient) {
      *
      * Strategy: one broad query for the show title, then local SxxExx regex
      * filtering — avoids hammering Nyaa with one request per episode.
+     *
+     * Throws if Nyaa can't be reached.
      */
     suspend fun fetchTorrentIndex(
         showTitle: String,
     ): Map<Int, Map<Int, Map<String, EpisodeTorrent>>> {
-        val items = try {
-            fetchRssItems(showTitle)
-        } catch (e: Exception) {
-            Timber.w(e, "NyaaApiService: RSS fetch failed for \"$showTitle\"")
-            return emptyMap()
-        }
+        val items = fetchRssItems(showTitle)
 
         val sePattern = Regex("S(\\d{1,2})E(\\d{1,3})", RegexOption.IGNORE_CASE)
         // Match " - 12 " or "[12]" style anime episode numbers; requires dash/bracket + 2+ digits to avoid false positives
@@ -81,6 +78,7 @@ class NyaaApiService @Inject constructor(private val client: HttpClient) {
 
     private suspend fun fetchRssItems(query: String): List<NyaaRssItem> {
         val raw = client.get("$NYAA/") {
+            expectSuccess = true
             parameter("page",  "rss")
             parameter("q",     query)
             parameter("c",     "1_2")   // Anime – English-translated

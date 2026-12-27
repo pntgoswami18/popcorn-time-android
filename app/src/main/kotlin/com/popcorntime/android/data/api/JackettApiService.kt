@@ -29,6 +29,7 @@ class JackettApiService @Inject constructor(private val client: HttpClient) {
         baseUrl = baseUrl,
     )
 
+    /** Unlike [searchMovies], throws if Jackett can't be reached. */
     suspend fun searchShows(
         query: String,
         season: Int?,
@@ -45,6 +46,7 @@ class JackettApiService @Inject constructor(private val client: HttpClient) {
             category = "5000",
             apiKey = apiKey,
             baseUrl = baseUrl,
+            throwOnFailure = true,
         )
     }
 
@@ -53,6 +55,7 @@ class JackettApiService @Inject constructor(private val client: HttpClient) {
         category: String,
         apiKey: String,
         baseUrl: String,
+        throwOnFailure: Boolean = false,
     ): List<JackettResultDto> {
         val scheme = try { java.net.URI(baseUrl).scheme?.lowercase() } catch (e: Exception) { null }
         if (scheme != "http" && scheme != "https") {
@@ -69,6 +72,7 @@ class JackettApiService @Inject constructor(private val client: HttpClient) {
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             Timber.w(e, "JackettApiService: search failed for query=$query")
+            if (throwOnFailure) throw e
             emptyList()
         }
     }

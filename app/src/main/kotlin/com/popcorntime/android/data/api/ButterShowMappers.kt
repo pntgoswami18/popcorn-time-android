@@ -1,6 +1,7 @@
 package com.popcorntime.android.data.api
 
 import com.popcorntime.android.data.api.dto.EpisodeDto
+import com.popcorntime.android.data.api.dto.EpisodeTorrentDto
 import com.popcorntime.android.data.api.dto.ShowDto
 import com.popcorntime.android.domain.model.Episode
 import com.popcorntime.android.domain.model.EpisodeTorrent
@@ -66,15 +67,29 @@ private fun EpisodeDto.toDomain(): Episode = Episode(
     overview     = overview,
     firstAired   = firstAired,
     thumbnailUrl = "",
-    torrents     = torrents.mapValues { (_, t) ->
-        EpisodeTorrent(
-            url      = unescapeHtmlAmpersands(t.url),
-            seeds    = t.seeds,
-            peers    = t.peers,
-            provider = t.provider,
-        )
-    },
+    torrents     = torrents.mapValues { (_, t) -> t.toDomain() },
 )
+
+private fun EpisodeTorrentDto.toDomain() = EpisodeTorrent(
+    url      = unescapeHtmlAmpersands(url),
+    seeds    = seeds,
+    peers    = peers,
+    provider = provider,
+    file     = unescapeHtmlAmpersands(file),
+)
+
+/**
+ * The embedded torrents as season → episode → quality, to merge with other sources.
+ * Quality "0" only repeats one of the others.
+ */
+fun ShowDto.toTorrentIndex(): Map<Int, Map<Int, Map<String, EpisodeTorrent>>> =
+    episodes.groupBy { it.season }.mapValues { (_, inSeason) ->
+        inSeason.associate { ep ->
+            ep.episode to ep.torrents
+                .filter { (quality, t) -> quality != "0" && t.url.isNotBlank() }
+                .mapValues { (_, t) -> t.toDomain() }
+        }
+    }
 
 private fun ShowDto.displayTitle(isAnime: Boolean): String =
     if (isAnime && slug.isNotBlank()) slugToTitle(slug) else title

@@ -32,7 +32,8 @@ import javax.inject.Singleton
 /**
  * TorrentEngine wraps libtorrent4j's SessionManager and provides a coroutine-friendly
  * StateFlow of [StreamState]. The stream server ([TorrentStreamServer]) serves the
- * largest video file to ExoPlayer over localhost HTTP once enough of the file is buffered.
+ * largest video file (or [Torrent.file], for a season pack) to ExoPlayer over localhost HTTP
+ * once enough of the file is buffered.
  *
  * Flow mirrors popcorn-desktop's streamer.js logic:
  *   magnet/url → metadata → sequential download → buffer → ExoPlayer-ready
@@ -65,6 +66,9 @@ class TorrentEngine @Inject constructor(
 
     private var monitorJob: kotlinx.coroutines.Job? = null
 
+    /** [Torrent.file] of the current torrent. */
+    @Volatile private var wantedFile = ""
+
     // 0.5 % lets ExoPlayer begin decoding quickly; sequential mode ensures in-order delivery.
     private val BUFFER_THRESHOLD = 0.005f
 
@@ -78,6 +82,7 @@ class TorrentEngine @Inject constructor(
 
     fun startStream(torrent: Torrent, saveDir: File = cacheDir) {
         val generation = replaceRun(StreamState.Buffering(0f, 0L, 0L, 0, 0))
+        wantedFile = torrent.file
 
         monitorJob = scope.launch {
             try {
@@ -141,7 +146,7 @@ class TorrentEngine @Inject constructor(
         }
     }
 
-    /** Returns the absolute path of the largest video file in the current torrent, or null. */
+    /** Returns the absolute path of the video file being played from the current torrent, or null. */
     fun getVideoFilePath(): String? {
         val handle = run.currentHandle() ?: return null
         return findVideo(handle)?.file?.absolutePath
@@ -150,7 +155,24 @@ class TorrentEngine @Inject constructor(
     // ── Internal monitor loop ─────────────────────────────────────────────────
 
     private suspend fun monitorProgress(generation: Long, handle: TorrentHandle) {
+        var needsFileSelection = wantedFile.isNotBlank()
         while (run.isCurrent(generation)) {
+            // Narrow a season pack to its episode as soon as the file list is known. Buffering
+            // is measured on the files wanted, so waiting would download other episodes first.
+            if (needsFileSelection && safeIsValid(handle) &&
+                runCatching { handle.torrentFile() }.getOrNull() != null
+            ) {
+                if (findVideo(handle) == null) {
+                    Timber.w("TorrentEngine: \"$wantedFile\" is not in the torrent")
+                    runCatching { handle.pause() }
+                    run.failTorrent(handle, "This episode is not in the torrent")
+                    return
+                }
+                needsFileSelection = false
+                delay(500) // the status takes a moment to reflect the selection
+                continue
+            }
+
             // A stop can invalidate the handle at any point, even after isValid() == true.
             val status = if (safeIsValid(handle)) runCatching { handle.status() }.getOrNull() else null
             if (status == null) {
@@ -215,23 +237,23 @@ class TorrentEngine @Inject constructor(
     private fun findVideo(handle: TorrentHandle): Video? {
         if (!safeIsValid(handle)) return null
         val info = runCatching { handle.torrentFile() }.getOrNull() ?: return null
-        var largestIndex = -1
-        var largestSize  = 0L
-        for (i in 0 until info.numFiles()) {
-            val size = info.files().fileSize(i)
-            if (size > largestSize) { largestSize = size; largestIndex = i }
-        }
-        if (largestIndex < 0) return null
+        val files = info.files()
+        val videoIndex = selectVideoFile(
+            paths = List(info.numFiles()) { files.filePath(it) },
+            sizes = List(info.numFiles()) { files.fileSize(it) },
+            wanted = wantedFile,
+        )
+        if (videoIndex < 0) return null
         val priorities = Array(info.numFiles()) {
-            if (it == largestIndex) Priority.DEFAULT else Priority.IGNORE
+            if (it == videoIndex) Priority.DEFAULT else Priority.IGNORE
         }
         runCatching { handle.prioritizeFiles(priorities) }
         runCatching { handle.setSequentialRange(0, info.numPieces() - 1) }
         val path = runCatching { handle.savePath() }.getOrNull() ?: return null
         return Video(
-            file = File(path + "/" + info.files().filePath(largestIndex)),
-            length = largestSize,
-            offset = info.files().fileOffset(largestIndex),
+            file = File(path + "/" + files.filePath(videoIndex)),
+            length = files.fileSize(videoIndex),
+            offset = files.fileOffset(videoIndex),
             pieceLength = info.pieceLength(),
         )
     }

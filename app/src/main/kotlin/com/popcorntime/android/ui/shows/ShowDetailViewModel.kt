@@ -293,6 +293,7 @@ class ShowDetailViewModel @Inject constructor(
             title = title,
             magnetUrl = episodeTorrent.url,
             quality = quality,
+            file = episodeTorrent.file,
         )
         if (!started) {
             _uiState.update { it.copy(

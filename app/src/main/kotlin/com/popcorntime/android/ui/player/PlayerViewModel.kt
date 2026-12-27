@@ -224,6 +224,7 @@ class PlayerViewModel @Inject constructor(
             seeds = episodeTorrent.seeds,
             peers = episodeTorrent.peers,
             hash = "",
+            file = episodeTorrent.file,
         )
         torrentOwner = torrentSession.startStream(torrent, "${show.title} S${currentSeason}E${currentEpisode}")
     }
