@@ -7,6 +7,7 @@ import com.popcorntime.android.data.api.dto.EztvTorrentDto
 import com.popcorntime.android.data.api.dto.JackettResultDto
 import com.popcorntime.android.data.api.dto.TvMazeEpisodeDto
 import com.popcorntime.android.data.api.dto.TvMazeShowDto
+import com.popcorntime.android.data.api.isNotFound
 import com.popcorntime.android.data.api.toDetailDomain
 import com.popcorntime.android.data.api.toEpisodeTorrent
 import com.popcorntime.android.data.api.toSummaryDomain
@@ -57,7 +58,8 @@ class ShowRepositoryImpl @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Result.failure(e)
+            if (filter.page > 1 && e.isNotFound()) Result.success(emptyList())
+            else Result.failure(e)
         }
     }
 

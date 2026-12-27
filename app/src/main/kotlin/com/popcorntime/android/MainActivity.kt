@@ -1,5 +1,6 @@
 package com.popcorntime.android
 
+import android.Manifest
 import android.app.PictureInPictureParams
 import android.content.pm.PackageManager
 import android.os.Build
@@ -8,24 +9,38 @@ import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.google.accompanist.systemuicontroller.rememberSystemUiController
 import com.popcorntime.android.data.preferences.ThemeMode
 import com.popcorntime.android.data.preferences.ThemePrefsStore
+import com.popcorntime.android.data.torrent.TorrentKind
+import com.popcorntime.android.data.torrent.TorrentSession
 import com.popcorntime.android.ui.main.MainScreen
 import com.popcorntime.android.ui.theme.PopcornTimeTheme
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
     @Inject lateinit var themePrefsStore: ThemePrefsStore
+    @Inject lateinit var torrentSession: TorrentSession
+
+    // The answer needs no handling: downloads run either way, just without a visible notification.
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     private var _isPlayerVisible = false
 
@@ -62,6 +77,7 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) {
             // Cast not available on this device (no Google Play Services)
         }
+        askForNotificationsOnFirstDownload()
         val isTv = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
         setContent {
             val themeMode by themePrefsStore.themeMode.collectAsState(initial = ThemeMode.SYSTEM)
@@ -76,5 +92,28 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * Asks for POST_NOTIFICATIONS (Android 13+) when a download starts, at most once per
+     * process. Not for streams: the dialog would interrupt the player.
+     */
+    private fun askForNotificationsOnFirstDownload() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || notificationPermissionAsked) return
+        val permission = Manifest.permission.POST_NOTIFICATIONS
+        if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) return
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                torrentSession.owner.first { it?.kind == TorrentKind.DOWNLOAD }
+                if (!notificationPermissionAsked) {
+                    notificationPermissionAsked = true
+                    notificationPermissionLauncher.launch(permission)
+                }
+            }
+        }
+    }
+
+    private companion object {
+        var notificationPermissionAsked = false
     }
 }

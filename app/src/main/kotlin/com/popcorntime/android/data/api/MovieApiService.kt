@@ -17,7 +17,7 @@ import javax.inject.Singleton
  * Movie provider speaking the Butter / popcorn-ru API — the same API and the same
  * mirror domains popcorn-desktop uses (fusme.link, jfper.link, uxert.link, ...).
  *
- *  - GET {base}movies/{page}?sort=..&order=-1[&genre=..][&keywords=..] → JSON array (~50/page, [] = end)
+ *  - GET {base}movies/{page}?sort=..&order=<1 asc|-1 desc>[&genre=..][&keywords=..] → JSON array (~50/page, [] = end)
  *  - GET {base}movie/{imdbId}                                          → single movie object
  */
 @Singleton
@@ -48,7 +48,7 @@ class MovieApiService @Inject constructor(
         client.get("${base}movies/${filter.page}") {
             expectSuccess = true
             parameter("sort", toButterSort(filter.sortBy))
-            parameter("order", if (filter.orderBy.equals("asc", ignoreCase = true)) 1 else -1)
+            parameter("order", filter.direction.apiValue)
             if (filter.genre != "All Genre") parameter("genre", filter.genre.lowercase())
             if (filter.queryTerm.isNotBlank()) parameter("keywords", filter.queryTerm)
         }.body()

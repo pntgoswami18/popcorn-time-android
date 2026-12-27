@@ -28,7 +28,7 @@ import javax.inject.Singleton
  * popcorn-desktop uses, so both apps see identical catalogs and server-side
  * trending/sort/genre ordering:
  *
- *  - GET {base}shows/{page}?sort=..&order=-1&limit=50[&genre=..][&keywords=..][&anime=1]
+ *  - GET {base}shows/{page}?sort=..&order=<1 asc|-1 desc>&limit=50[&genre=..][&keywords=..][&anime=1]
  *    → JSON array of show summaries (~50/page, [] = end)
  *  - GET {base}show/{imdbId} → full show incl. episodes with embedded torrents
  *    (also the detail fallback when TVMaze doesn't know the show)
@@ -54,20 +54,6 @@ class ShowApiService @Inject constructor(
         private const val PAGE_SIZE = 50
         /** Without it, one mirror that never answers would use up the whole lookup. */
         private const val DETAIL_SERVER_TIMEOUT_MS = 8_000L
-
-        /**
-         * Maps a UI sort value to a Butter shows sort. Mirrors popcorn-desktop's
-         * tv.js: "popularity" is deliberately sent as the API default "seeds"
-         * (verified live: both produce identical ordering).
-         */
-        fun toButterShowSort(sortBy: String): String = when (sortBy.lowercase()) {
-            "trending"   -> "trending"
-            "popularity" -> "seeds"
-            "updated"    -> "updated"
-            "rating"     -> "rating"
-            "year"       -> "year"
-            else         -> "trending"
-        }
     }
 
     // Rotate through mirrors on failure — same semantics as popcorn-desktop. The server list is
@@ -100,8 +86,8 @@ class ShowApiService @Inject constructor(
     suspend fun listShows(filter: ShowFilter): List<ShowDto> = rotation().withRotation { base ->
         client.get("${base}shows/${filter.page}") {
             expectSuccess = true
-            parameter("sort", toButterShowSort(filter.sortBy))
-            parameter("order", filter.order)
+            parameter("sort", filter.sort.apiValue)
+            parameter("order", filter.direction.apiValue)
             parameter("limit", PAGE_SIZE)
             if (filter.type == ContentType.ANIME) {
                 parameter("anime", 1)

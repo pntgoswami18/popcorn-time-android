@@ -1,8 +1,5 @@
 package com.popcorntime.android.data.repository
 
-import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.emptyPreferences
 import com.popcorntime.android.data.api.JackettApiService
 import com.popcorntime.android.data.api.NyaaApiService
 import com.popcorntime.android.data.api.ShowApiService
@@ -16,6 +13,7 @@ import com.popcorntime.android.domain.model.ContentType
 import com.popcorntime.android.domain.model.Show
 import com.popcorntime.android.domain.model.SourceStatus
 import com.popcorntime.android.domain.model.TorrentSource
+import com.popcorntime.android.testutil.InMemoryPreferences
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
@@ -27,7 +25,6 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -205,13 +202,6 @@ class ShowDetailSourcesTest {
         fun eztvShow(seeds: Int) = """{"torrents_count":1,"torrents":[{"magnet_url":"magnet:eztv",
             "filename":"Show.S01E01.1080p.mkv","season":"1","episode":"1","seeds":$seeds}]}"""
     }
-}
-
-private class InMemoryPreferences : DataStore<Preferences> {
-    private val current = MutableStateFlow(emptyPreferences())
-    override val data: Flow<Preferences> = current
-    override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
-        transform(current.value).also { current.value = it }
 }
 
 private object UnusedWatchedDao : WatchedDao {

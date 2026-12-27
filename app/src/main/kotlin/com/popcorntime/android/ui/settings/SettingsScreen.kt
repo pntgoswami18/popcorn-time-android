@@ -13,10 +13,13 @@ import androidx.compose.material.icons.filled.SettingsRemote
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SyncAlt
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import com.popcorntime.android.R
 
 private data class SettingsItem(
     val title: String,
@@ -29,6 +32,7 @@ private data class SettingsItem(
 fun SettingsScreen(
     onBack: () -> Unit,
     onAppearanceSettings: () -> Unit,
+    onBrowserSettings: () -> Unit,
     onTorrentSettings: () -> Unit,
     onSourceSettings: () -> Unit,
     onSubtitleSettings: () -> Unit,
@@ -37,6 +41,7 @@ fun SettingsScreen(
 ) {
     val items = listOf(
         SettingsItem("Appearance", Icons.Default.Palette, onAppearanceSettings),
+        SettingsItem(stringResource(R.string.browse_settings_title), Icons.Default.Visibility, onBrowserSettings),
         SettingsItem("Torrent Settings", Icons.Default.Tune, onTorrentSettings),
         SettingsItem("Torrent Sources", Icons.Default.Storage, onSourceSettings),
         SettingsItem("OpenSubtitles", Icons.Default.ClosedCaption, onSubtitleSettings),

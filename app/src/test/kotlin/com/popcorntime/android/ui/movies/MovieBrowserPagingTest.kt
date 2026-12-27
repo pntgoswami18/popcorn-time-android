@@ -1,5 +1,7 @@
 package com.popcorntime.android.ui.movies
 
+import com.popcorntime.android.ui.browse.BrowsePager
+import com.popcorntime.android.ui.browse.shouldAutoFetchNextPage
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -33,14 +35,14 @@ class MovieBrowserPagingTest {
             shouldAutoFetchNextPage(
                 filteredPageEmpty = true,
                 rawPageCount = 50,
-                attempts = MovieBrowserViewModel.MAX_AUTO_FETCH_PAGES - 1,
+                attempts = BrowsePager.MAX_AUTO_FETCH_PAGES - 1,
             )
         )
         assertFalse(
             shouldAutoFetchNextPage(
                 filteredPageEmpty = true,
                 rawPageCount = 50,
-                attempts = MovieBrowserViewModel.MAX_AUTO_FETCH_PAGES,
+                attempts = BrowsePager.MAX_AUTO_FETCH_PAGES,
             )
         )
     }

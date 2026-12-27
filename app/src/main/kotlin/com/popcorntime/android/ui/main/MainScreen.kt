@@ -28,6 +28,7 @@ import com.popcorntime.android.ui.movies.MovieBrowserScreen
 import com.popcorntime.android.ui.movies.MovieDetailScreen
 import com.popcorntime.android.ui.player.PlayerScreen
 import com.popcorntime.android.ui.settings.AppearanceSettingsScreen
+import com.popcorntime.android.ui.settings.BrowserSettingsScreen
 import com.popcorntime.android.ui.settings.RemoteSettingsScreen
 import com.popcorntime.android.ui.settings.SourceSettingsScreen
 import com.popcorntime.android.ui.settings.SubtitleSettingsScreen
@@ -230,6 +231,7 @@ private fun MainNavHost(navController: NavHostController, modifier: Modifier = M
             SettingsScreen(
                 onBack = { navController.popBackStack() },
                 onAppearanceSettings = { navController.navigate("settings/appearance") },
+                onBrowserSettings = { navController.navigate("settings/browser") },
                 onTorrentSettings = { navController.navigate("settings/torrent") },
                 onSourceSettings = { navController.navigate("settings/sources") },
                 onSubtitleSettings = { navController.navigate("settings/subtitles") },
@@ -251,6 +253,9 @@ private fun MainNavHost(navController: NavHostController, modifier: Modifier = M
         }
         composable("settings/appearance") {
             AppearanceSettingsScreen(onBack = { navController.popBackStack() })
+        }
+        composable("settings/browser") {
+            BrowserSettingsScreen(onBack = { navController.popBackStack() })
         }
         composable("settings/torrent") {
             TorrentSettingsScreen(onBack = { navController.popBackStack() })
