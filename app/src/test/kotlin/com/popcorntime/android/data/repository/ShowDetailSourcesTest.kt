@@ -86,6 +86,17 @@ class ShowDetailSourcesTest {
     }
 
     @Test
+    fun `episodes of one season pack share the magnet but keep their own file`() {
+        fun episode(number: Int) = """{"season":1,"episode":$number,"torrents":{"1080p":
+            {"url":"magnet:pack","seeds":5,"file":"Show S01E0$number.mkv"}}}"""
+        servers = json("""{"imdb_id":"tt0000123","episodes":[${episode(1)},${episode(2)}]}""")
+        val torrents = load().getOrThrow().episodes.map { it.torrents.getValue("1080p") }
+
+        assertEquals(listOf("magnet:pack", "magnet:pack"), torrents.map { it.url })
+        assertEquals(listOf("Show S01E01.mkv", "Show S01E02.mkv"), torrents.map { it.file })
+    }
+
+    @Test
     fun `EZTV torrents are used when every server fails`() {
         eztv = json(eztvShow(seeds = 3))
         val show = load().getOrThrow()
