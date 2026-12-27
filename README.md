@@ -301,9 +301,29 @@ curl -k --pinnedpubkey "sha256//$PIN" -X POST -H "Authorization: Bearer $TOKEN" 
 
 ---
 
+## Release signing
+
+Pushing a `v*` tag builds a signed release APK and attaches it to the GitHub release. All releases must use the same key, or Android refuses to install one over another.
+
+Create the key once (keytool ships with any JDK, including Android Studio's):
+
+```sh
+keytool -genkeypair -keystore popcorn-release.p12 -storetype PKCS12 \
+  -alias popcorn -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Popcorn Time Android"
+```
+
+Then add two repository secrets under Settings → Secrets and variables → Actions:
+
+- `RELEASE_KEYSTORE_BASE64`: output of `base64 < popcorn-release.p12 | tr -d '\n'`
+- `RELEASE_KEYSTORE_PASSWORD`: the password you chose
+
+Back up the `.p12` file and password somewhere safe, and never commit them. If either is lost, users must uninstall before they can update.
+
+---
+
 ## Known Limitations
 
-- **No code signing** — sideloaded APKs may require enabling "Install from unknown sources"
+- **Sideloaded only** — installing the APK may require enabling "Install from unknown sources"
 - **Trakt Client ID** — must be supplied by the developer before Trakt sync works (see setup above)
 - **Room migration** — migrations 1→2 and 2→3 are in place; upgrading preserves all library data and adds the `downloads` table
 - **YTS movie detail** — fetched via IMDB ID lookup; availability depends on YTS mirror uptime
