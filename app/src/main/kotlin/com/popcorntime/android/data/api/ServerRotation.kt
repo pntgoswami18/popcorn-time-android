@@ -23,6 +23,9 @@ class ServerRotation(servers: List<String>) {
     private val serverQueue = ArrayDeque(servers.shuffled())
     private val serverMutex = Mutex()
 
+    /** The server that answered last, so the one a caller paging through a list was reading. */
+    private var lastWorking: String? = null
+
     /**
      * Runs [block] against each server in queue order until one succeeds; failed
      * servers are demoted to the back, the working one is promoted to the head.
@@ -36,12 +39,13 @@ class ServerRotation(servers: List<String>) {
      * Cancelling the caller is not a server failure either, but a timeout inside
      * [block] is.
      *
-     * When every server fails, a 404 is reported in preference to other errors, so the
-     * outcome does not depend on the queue order.
+     * When every server fails, the error of the server that last worked is reported: a 404
+     * from it means "no such page", while one from a dead mirror says nothing. If none has
+     * worked yet, a 404 is preferred, so the outcome does not depend on the queue order.
      */
     suspend fun <T> withRotation(block: suspend (base: String) -> T): T {
         val order = serverMutex.withLock { serverQueue.toList() }
-        val errors = mutableListOf<Throwable>()
+        val errors = linkedMapOf<String, Throwable>()
         for (base in order) {
             try {
                 val result = block(base)
@@ -49,13 +53,14 @@ class ServerRotation(servers: List<String>) {
                 serverMutex.withLock {
                     serverQueue.remove(base)
                     serverQueue.addFirst(base)
+                    lastWorking = base
                 }
                 return result
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 if (e is kotlinx.serialization.SerializationException) throw e
                 Timber.w(e, "Server $base failed, rotating")
-                errors += e
+                errors[base] = e
                 // Rotate — move failed server to the back
                 serverMutex.withLock {
                     serverQueue.remove(base)
@@ -63,8 +68,9 @@ class ServerRotation(servers: List<String>) {
                 }
             }
         }
-        val error = errors.firstOrNull { it.isNotFound() }
-            ?: errors.lastOrNull()
+        val error = serverMutex.withLock { lastWorking }?.let { errors[it] }
+            ?: errors.values.firstOrNull { it.isNotFound() }
+            ?: errors.values.lastOrNull()
             ?: IllegalStateException("No servers configured")
         // Callers would take a timeout's CancellationException for their own cancellation.
         throw if (error is CancellationException) IOException(error.message, error) else error

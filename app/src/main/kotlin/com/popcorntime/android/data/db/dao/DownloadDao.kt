@@ -15,6 +15,9 @@ interface DownloadDao {
     @Query("DELETE FROM downloads WHERE imdbId = :id")
     suspend fun delete(id: String)
 
+    @Query("SELECT imdbId FROM downloads WHERE completedAt IS NULL")
+    suspend fun incompleteIds(): List<String>
+
     @Query("DELETE FROM downloads WHERE completedAt IS NULL")
     suspend fun deleteIncomplete()
 

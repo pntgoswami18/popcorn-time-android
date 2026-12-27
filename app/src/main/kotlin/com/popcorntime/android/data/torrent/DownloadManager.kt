@@ -8,6 +8,7 @@ import com.popcorntime.android.domain.model.Torrent
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -17,7 +18,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import timber.log.Timber
 import java.io.File
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -60,12 +60,16 @@ class DownloadManager @Inject constructor(
     private val _activeDownloadStats = MutableStateFlow<DownloadStats?>(null)
     val activeDownloadStats: StateFlow<DownloadStats?> = _activeDownloadStats.asStateFlow()
 
-    init {
-        // Clean up any in-progress rows from a previous session
-        scope.launch {
-            downloadDao.deleteIncomplete()
-        }
+    /** Removes the downloads that were cut short when the previous process ended. */
+    private val startupCleanUp: Job = scope.launch {
+        val root = downloadsRootDir()
+        // Files first: without its row, nothing would find them again.
+        downloadDao.incompleteIds().forEach { safeDeleteUnder(root, File(root, it)) }
+        downloadDao.deleteIncomplete()
     }
+
+    /** The latest download, which may be over but still deleting its files. */
+    @Volatile private var latestJob: Job? = null
 
     /**
      * Starts downloading [imdbId]. Only ONE download may run at a time: the torrent
@@ -88,12 +92,17 @@ class DownloadManager @Inject constructor(
             if (inFlightIds.isNotEmpty()) return false // a download is already in progress
             inFlightIds.add(imdbId)
         }
-        scope.launch {
+        val previous = latestJob
+        latestJob = scope.launch {
+            // An earlier download of the same title must not delete the files of this one.
+            startupCleanUp.join()
+            previous?.join()
             if (downloads.value.any { it.imdbId == imdbId }) {
                 inFlightIds.remove(imdbId)
                 return@launch
             }
             var owner: TorrentOwner? = null
+            var isComplete = false
             try {
                 // Set activeDownloadImdbId BEFORE any suspend call so that cancelDownload's
                 // compareAndSet can always find it from the moment this try body begins.
@@ -114,10 +123,7 @@ class DownloadManager @Inject constructor(
                 // If cancelDownload fired concurrently it removed imdbId from inFlightIds
                 // and cleared activeDownloadImdbId via CAS. Re-check both: if we're no
                 // longer active or in-flight, abort.
-                if (imdbId !in inFlightIds || activeDownloadImdbId.get() != imdbId) {
-                    downloadDao.delete(imdbId)
-                    return@launch
-                }
+                if (imdbId !in inFlightIds || activeDownloadImdbId.get() != imdbId) return@launch
                 val torrent = Torrent(
                     url = magnetUrl,
                     magnet = magnetUrl,
@@ -134,30 +140,21 @@ class DownloadManager @Inject constructor(
                 torrentOwners[imdbId] = owner
                 // Re-check cancellation one last time: a cancel that ran before the line
                 // above found no owner to release.
-                if (imdbId !in inFlightIds || activeDownloadImdbId.get() != imdbId) {
-                    downloadDao.delete(imdbId)
-                    return@launch
-                }
+                if (imdbId !in inFlightIds || activeDownloadImdbId.get() != imdbId) return@launch
                 when (val outcome = awaitOutcome(imdbId, owner, saveDir)) {
                     is DownloadOutcome.Complete -> {
                         // Guard: only mark complete while we're still the active download.
                         if (activeDownloadImdbId.get() == imdbId) {
                             downloadDao.markComplete(imdbId, outcome.filePath, System.currentTimeMillis())
-                        } else {
-                            // Cancelled while finishing — make sure no zombie row remains.
-                            downloadDao.delete(imdbId)
+                            isComplete = true
                         }
                     }
                     is DownloadOutcome.Failed -> {
-                        downloadDao.delete(imdbId)
                         // Keep the error visible: a player may be the one that reported it.
                         torrentSession.release(owner, error = outcome.message)
-                        // Without its row the user could no longer delete these files, and the
-                        // usual cause is a full disk.
-                        safeDeleteUnder(downloadsRootDir(), saveDir)
                         torrentSession.showDownloadFailed(title, outcome.message)
                     }
-                    else -> downloadDao.delete(imdbId)
+                    else -> Unit
                 }
             } finally {
                 // Always clean up, even if an uncaught exception escapes the try body
@@ -173,6 +170,14 @@ class DownloadManager @Inject constructor(
                 activeDownloadImdbId.compareAndSet(imdbId, null)
                 _activeImdbId.compareAndSet(imdbId, null)
                 inFlightIds.remove(imdbId)
+                // Cancelled, stopped, replaced or failed. Without its row the user could no
+                // longer delete the partial files, so they go too, and before it.
+                if (!isComplete) {
+                    val root = downloadsRootDir()
+                    safeDeleteUnder(root, File(root, imdbId))
+                    downloadDao.delete(imdbId)
+                    deleteStoppedDownload(root, File(root, imdbId))
+                }
             }
         }
         return true
@@ -181,12 +186,9 @@ class DownloadManager @Inject constructor(
     fun cancelDownload(imdbId: String) {
         // Removing from inFlightIds is the cancellation signal: startDownload re-checks
         // membership at its guard points (after the DB insert and right before
-        // startStream) and aborts if the id is gone.
-        inFlightIds.remove(imdbId)
-        scope.launch {
-            releaseEngine(imdbId)
-            downloadDao.delete(imdbId)
-        }
+        // startStream) and aborts if the id is gone. It also removes the row and the files.
+        if (!inFlightIds.remove(imdbId)) return
+        scope.launch { releaseEngine(imdbId) }
     }
 
     /** Publishes live stats until the download completes, fails or loses the engine. */
@@ -253,21 +255,4 @@ class DownloadManager @Inject constructor(
 
     private fun downloadsRootDir(): File =
         context.getExternalFilesDir("downloads") ?: context.filesDir
-
-    /** Deletes [target] only if it resolves strictly under [root] (never root itself). */
-    private fun safeDeleteUnder(root: File, target: File) {
-        if (!target.exists()) return
-        val rootCanonical = runCatching { root.canonicalFile }.getOrNull() ?: return
-        val targetCanonical = runCatching { target.canonicalFile }.getOrNull() ?: return
-        if (targetCanonical == rootCanonical ||
-            !targetCanonical.path.startsWith(rootCanonical.path + File.separator)
-        ) {
-            Timber.w(
-                "deleteDownload: refusing to delete %s — not strictly under downloads root %s",
-                targetCanonical, rootCanonical,
-            )
-            return
-        }
-        if (targetCanonical.isDirectory) targetCanonical.deleteRecursively() else targetCanonical.delete()
-    }
 }

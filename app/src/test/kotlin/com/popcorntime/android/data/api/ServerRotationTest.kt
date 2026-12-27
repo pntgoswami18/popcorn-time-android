@@ -1,5 +1,11 @@
 package com.popcorntime.android.data.api
 
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respondError
+import io.ktor.client.plugins.ClientRequestException
+import io.ktor.client.request.get
+import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
@@ -69,5 +75,29 @@ class ServerRotationTest {
             rotation.withRotation<Unit> { withTimeout(100) { awaitCancellation() } }
         }.exceptionOrNull()
         assertTrue("$error", error is IOException)
+    }
+
+    private suspend fun notFound() = ClientRequestException(
+        HttpClient(MockEngine { respondError(HttpStatusCode.NotFound) }).get("http://mirror/"), "",
+    )
+
+    @Test
+    fun `another server's 404 does not hide that the working one is down`() = runTest {
+        rotation.withRotation { if (it != "a") throw IOException() }
+        val notFound = notFound()
+        val error = runCatching {
+            rotation.withRotation<Unit> { throw if (it == "a") IOException("down") else notFound }
+        }.exceptionOrNull()
+        assertEquals("down", error?.message)
+    }
+
+    @Test
+    fun `a 404 from the server that last worked is reported`() = runTest {
+        rotation.withRotation { if (it != "b") throw IOException() }
+        val notFound = notFound()
+        val error = runCatching {
+            rotation.withRotation<Unit> { throw if (it == "b") notFound else IOException("down") }
+        }.exceptionOrNull()
+        assertEquals(true, error?.isNotFound())
     }
 }
