@@ -1,5 +1,8 @@
 package com.popcorntime.android.data.torrent
 
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import fi.iki.elonen.NanoHTTPD
 import timber.log.Timber
 
@@ -36,6 +39,11 @@ class TorrentStreamServer : NanoHTTPD(STREAM_PORT) {
             Timber.d("TorrentStreamServer stopped")
         }
     }
+
+    /** For the player in this app, which must be able to cancel a read; see [TorrentDataSource]. */
+    @OptIn(UnstableApi::class)
+    fun dataSourceFactory(fallback: DataSource.Factory): DataSource.Factory =
+        DataSource.Factory { TorrentDataSource(fallback.createDataSource()) { source } }
 
     override fun serve(session: IHTTPSession): Response {
         val source = source ?: return newFixedLengthResponse(

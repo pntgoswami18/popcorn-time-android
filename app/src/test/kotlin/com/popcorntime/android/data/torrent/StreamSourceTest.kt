@@ -8,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.io.IOException
+import java.io.InterruptedIOException
 
 class StreamSourceTest {
 
@@ -54,6 +55,13 @@ class StreamSourceTest {
         onSleep = { active = false }
 
         assertThrows(IOException::class.java) { source.awaitReadable(500L) }
+    }
+
+    @Test
+    fun `interrupting the thread ends the wait`() {
+        onSleep = { throw InterruptedException() }
+
+        assertThrows(InterruptedIOException::class.java) { source.awaitReadable(500L) }
     }
 
     @Test

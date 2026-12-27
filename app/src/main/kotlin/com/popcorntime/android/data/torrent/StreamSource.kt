@@ -3,6 +3,7 @@ package com.popcorntime.android.data.torrent
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.io.RandomAccessFile
 
 /** A video that can be read while it is still downloading. */
@@ -14,7 +15,8 @@ internal interface StreamSource {
 
     /**
      * Blocks until the byte at [position] is downloaded, and returns how many bytes can be read
-     * from there. Throws [IOException] if it never will be, because the torrent has ended.
+     * from there. Throws [IOException] if it never will be, because the torrent has ended, and
+     * [InterruptedIOException] when the thread is interrupted, which is how a player cancels.
      */
     fun awaitReadable(position: Long): Long
 }
@@ -56,7 +58,11 @@ internal class TorrentStreamSource(
         requestFrom(piece)
         while (!hasPiece(piece)) {
             if (!isActive()) throw IOException("Torrent ended before byte $position was downloaded")
-            sleep(POLL_MS)
+            try {
+                sleep(POLL_MS)
+            } catch (e: InterruptedException) {
+                throw InterruptedIOException("Interrupted while waiting for byte $position")
+            }
         }
         val pieceEnd = (piece + 1L) * pieceLength - fileOffset
         return minOf(pieceEnd, length) - position

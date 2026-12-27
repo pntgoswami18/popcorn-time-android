@@ -3,9 +3,13 @@ package com.popcorntime.android.ui.player
 import android.content.Context
 import android.provider.OpenableColumns
 import android.widget.Toast
+import androidx.annotation.OptIn
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.popcorntime.android.R
 import com.popcorntime.android.data.cast.CastManager
@@ -22,6 +26,7 @@ import com.popcorntime.android.data.subtitles.SubtitleStyleStore
 import com.popcorntime.android.data.torrent.TorrentEngine
 import com.popcorntime.android.data.torrent.TorrentOwner
 import com.popcorntime.android.data.torrent.TorrentSession
+import com.popcorntime.android.data.torrent.TorrentStreamServer
 import com.popcorntime.android.data.trakt.TraktScrobbleService
 import com.popcorntime.android.domain.model.CastState
 import com.popcorntime.android.domain.model.ContentType
@@ -65,6 +70,7 @@ data class PlayerUiState(
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
     private val torrentEngine: TorrentEngine,
+    private val torrentStreamServer: TorrentStreamServer,
     private val subtitleService: SubtitleService,
     private val osTokenStore: OsTokenStore,
     subtitleStyleStore: SubtitleStyleStore,
@@ -99,6 +105,11 @@ class PlayerViewModel @Inject constructor(
     }
 
     val streamState: StateFlow<StreamState> = torrentEngine.state
+
+    /** Reads this app's own torrent stream directly, and everything else as usual. */
+    @OptIn(UnstableApi::class)
+    fun mediaDataSourceFactory(): DataSource.Factory =
+        torrentStreamServer.dataSourceFactory(DefaultDataSource.Factory(context))
 
     private val _uiState = MutableStateFlow(PlayerUiState())
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
@@ -160,6 +171,13 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             castManager.dlnaDiscovery.renderers.collect { renderers ->
                 _uiState.update { it.copy(dlnaRenderers = renderers) }
+            }
+        }
+        // Stopped from the notification while counting down: don't start the next item.
+        viewModelScope.launch {
+            torrentSession.owner.collect { owner ->
+                val mine = torrentOwner
+                if (mine != null && owner != mine && _countdownSeconds.value != null) cancelCountdown()
             }
         }
         // Observe isPlaying for Trakt scrobbling
