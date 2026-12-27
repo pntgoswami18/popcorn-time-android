@@ -33,6 +33,14 @@
     <!-- Cast / network routing -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
 
+    <!-- To name the video player that was picked -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="http" android:mimeType="video/*" />
+        </intent>
+    </queries>
+
     <application
         android:name=".PopcornApp"
         android:allowBackup="false"

@@ -1,6 +1,6 @@
 # Desktop feature parity plan
 
-Plan to close the 40 feature gaps between popcorn-desktop (0.5.6, `98eddb1`) and this app (`76c9477`), plus a record of the differences we are deliberately **not** treating as gaps.
+Plan to close the 40 feature gaps between popcorn-desktop (0.5.6, `98eddb1`) and this app (`76c9477`), the [player requests](#player-requests) found while using it, plus a record of the differences we are deliberately **not** treating as gaps.
 
 - **Basis:** source reading only. Neither app was run. Items marked *verify* need a device check before work starts.
 - **Paths** are relative to `app/src/main/kotlin/com/popcorntime/android/`.
@@ -62,7 +62,19 @@ Work can start without these. Each lists the default the plan assumes.
 | **2.3 Subtitle offset and position** | P1-8 | M | Download subtitles to cache, shift cue times, serve the result. Position through bottom padding. Embedded tracks cannot be shifted this way; hide the control for them | ±0.1 s steps apply without losing position |
 | **2.4 Chromecast** | P1-2 | M | Add a MediaRouter picker. `MainActivity` is a `ComponentActivity`, so use the dialog rather than the fragment chooser. Set `Connected` only after the session starts. Send the real MIME type instead of fixed `video/mp4` | Pick a device, play, disconnect; failures show an error |
 | **2.5 DLNA** | P1-3 | M | Replace the mDNS lookup with SSDP `M-SEARCH` under a multicast lock. Read the AVTransport control URL from the device description | At least two real renderers are found and play |
-| **2.6 Cast controls and subtitles** | P1-4 | M | Common caster interface: play, pause, seek, status. Serve VTT (Chromecast) and SRT (DLNA) from `TorrentStreamServer` with CORS headers. Pause local playback while casting | Controls and subtitles work on Chromecast; DLNA where the device supports it |
+| **2.6 Cast controls and subtitles** | P1-4 | M | Common caster interface: play, pause, seek, status. Serve VTT (Chromecast) and SRT (DLNA) from `TorrentStreamServer` with CORS headers. Local playback is paused by 2.11 | Controls and subtitles work on Chromecast; DLNA where the device supports it |
+
+### Player requests
+
+Found while using the app, not desktop gaps, so they have no gap ID. All are independent of 2.1-2.6; do them first.
+
+| Task | Size | Work | Done when |
+|---|---|---|---|
+| **2.7 Keep the screen on** *(done; verify on device)* | S | `PlayerScreen` only holds a CPU wake lock (`setWakeMode`), which does not keep the display on. Set `keepScreenOn` while playing or buffering; clear it when paused, ended or closed | A film plays through with no touch and no screen timeout; a paused player still times out |
+| **2.8 Hide all controls together** *(done; verify on device)* | S | The top row (back, aspect ratio, brightness etc.) and the stream stats are drawn separately from the `PlayerView` controller and never hide. Drive them from its visibility listener. Keep them visible while loading, on errors and while a dialog is open | Everything fades together and returns on tap |
+| **2.9 Show what is playing** *(done; verify on device)* | S | Title in the top row, hidden with the controls; for episodes also show name, SxxEyy and episode title; file name for local files. Set the same `MediaMetadata` on the media item so the media session has it. Update it when the queue advances | The right title shows for a film, an episode, a local file and the next queued item |
+| **2.10 Real title when casting** *(done; verify on device)* | S-M | Everything except Chromecast gets only a URL ending in `/stream`, which players show as the title. External players: add the `title` intent extra. DLNA: fill the empty `CurrentURIMetaData` with escaped DIDL-Lite. Kodi and players that ignore metadata: serve `/stream/<encoded file name>` and keep `/stream` working | VLC, Kodi and a DLNA renderer show the title, not "stream" |
+| **2.11 Pause while playing elsewhere** *(done; verify on device)* | S-M | Casting never pauses the local player; there is only a small "Casting to" bar at the bottom. Pause on any `CastState.Connected`, for all four targets, and replace the video with a "Playing on ..." screen showing the title, the chosen target and "Play here instead". Keep the torrent and stream server running. For external players, use a chooser with a callback so the screen can name the app picked (e.g. VLC). Chromecast currently shows the media title as the device name; use the real one. If casting fails, stay in local playback and show the error | Audio never plays in both places; the screen names the chosen app or device; "Play here instead" resumes from where local playback paused |
 
 **Limit to state in the UI:** the default Chromecast receiver cannot play every container and codec. Transcoding is out of scope.
 

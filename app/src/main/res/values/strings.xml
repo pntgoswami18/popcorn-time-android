@@ -19,6 +19,18 @@
     <!-- 1: technical error name -->
     <string name="player_playback_failed">Couldn\'t play this video (%1$s)</string>
     <string name="player_cast_local_unsupported">Casting downloaded or local files isn\'t supported yet</string>
+    <string name="cast_playing_on">Playing on %1$s</string>
+    <string name="cast_play_here">Play here instead</string>
+    <string name="cast_choose_player">Play with</string>
+    <string name="cast_target_chromecast">Chromecast</string>
+    <!-- 1: address -->
+    <string name="cast_target_kodi">Kodi (%1$s)</string>
+    <string name="cast_target_external">external player</string>
+    <!-- 1: reason -->
+    <string name="cast_failed">Couldn\'t cast: %1$s</string>
+    <string name="cast_error_no_chromecast">no Chromecast is connected</string>
+    <string name="cast_error_no_player">no video player app found</string>
+    <string name="cast_error_no_response">no response from the device</string>
     <!-- Show detail -->
     <string name="show_detail_up_next">Up next · Season %1$d</string>
     <string name="show_detail_last_watched">Last watched · Season %1$d</string>

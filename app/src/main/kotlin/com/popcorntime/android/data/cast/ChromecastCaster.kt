@@ -44,6 +44,7 @@ class ChromecastCaster(private val context: Context) {
         runCatching {
             CastContext.getSharedInstance(context)
                 .sessionManager
+                .also { _activeSession.value = it.currentCastSession }
                 .addSessionManagerListener(sessionListener, CastSession::class.java)
         }
     }
@@ -56,10 +57,16 @@ class ChromecastCaster(private val context: Context) {
         }
     }
 
-    fun load(streamUrl: String, title: String, mimeType: String = "video/mp4") {
-        val session = _activeSession.value ?: run {
+    /** False if there is no device to play on. [onFailed] is called if the device refuses. */
+    fun load(
+        streamUrl: String,
+        title: String,
+        mimeType: String = "video/mp4",
+        onFailed: () -> Unit,
+    ): Boolean {
+        val client = _activeSession.value?.remoteMediaClient ?: run {
             Timber.w("No active Cast session")
-            return
+            return false
         }
         val metadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE).apply {
             putString(MediaMetadata.KEY_TITLE, title)
@@ -69,13 +76,19 @@ class ChromecastCaster(private val context: Context) {
             .setContentType(mimeType)
             .setMetadata(metadata)
             .build()
-        session.remoteMediaClient?.load(
+        client.load(
             MediaLoadRequestData.Builder()
                 .setMediaInfo(mediaInfo)
                 .setAutoplay(true)
                 .build()
-        )
+        ).setResultCallback { result ->
+            if (!result.status.isSuccess) {
+                Timber.w("Cast load failed: ${result.status}")
+                onFailed()
+            }
+        }
         Timber.d("Cast load sent: $streamUrl")
+        return true
     }
 
     fun pause() { _activeSession.value?.remoteMediaClient?.pause() }
@@ -87,6 +100,8 @@ class ChromecastCaster(private val context: Context) {
         }
         _activeSession.value = null
     }
+
+    val deviceName: String? get() = _activeSession.value?.castDevice?.friendlyName
 
     val isConnected: Boolean get() = _activeSession.value != null
 }

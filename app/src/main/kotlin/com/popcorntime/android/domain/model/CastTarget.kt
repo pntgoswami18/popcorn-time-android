@@ -1,8 +1,9 @@
 package com.popcorntime.android.domain.model
 
 sealed class CastTarget {
-    data class Chromecast(val deviceName: String) : CastTarget()
-    data object ExternalPlayer : CastTarget()
+    data class Chromecast(val deviceName: String?) : CastTarget()
+    /** [appName] is null if the system did not say which app was picked. */
+    data class ExternalPlayer(val appName: String?) : CastTarget()
     data class Kodi(val host: String, val port: Int) : CastTarget()
     data class Dlna(val rendererName: String) : CastTarget()
 }

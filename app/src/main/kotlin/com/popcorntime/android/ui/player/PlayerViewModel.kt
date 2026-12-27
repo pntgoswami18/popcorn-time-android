@@ -12,6 +12,7 @@ import com.popcorntime.android.data.cast.CastManager
 import com.popcorntime.android.data.cast.DlnaRenderer
 import com.popcorntime.android.data.cast.KodiPrefsStore
 import com.popcorntime.android.data.player.PlaybackPositionStore
+import com.popcorntime.android.data.remote.PlaybackCommand
 import com.popcorntime.android.data.remote.PlaybackController
 import com.popcorntime.android.data.remote.PlaybackQueue
 import com.popcorntime.android.data.subtitles.OsTokenStore
@@ -56,6 +57,7 @@ data class PlayerUiState(
     val dlnaRenderers: List<DlnaRenderer> = emptyList(),
     val kodiAddress: Pair<String, Int> = Pair("", 8080),
     val error: String? = null,
+    val nowPlaying: NowPlaying = NowPlaying(""),
     /** The local file being played, or null when playing the torrent stream. */
     val streamUrl: String? = null,
     /** Changes when another item starts. Torrent streams all have the same URL, so that can't tell. */
@@ -140,9 +142,11 @@ class PlayerViewModel @Inject constructor(
         castManager.chromeCaster.registerSessionListener()
         if (localUri != null) {
             _uiState.update { it.copy(streamUrl = localUri) }
+            showLocalFileName(android.net.Uri.parse(localUri))
         } else if (imdbId.isBlank()) {
             showError("Missing content identifier")
         } else {
+            _uiState.update { it.copy(nowPlaying = nowPlaying(currentImdbId)) }
             playbackController.updatePosition(0L, 0L, false) // still holds the last player's
             startStream()
         }
@@ -155,7 +159,16 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             castManager.castState.collect { cs ->
                 _uiState.update { it.copy(castState = cs) }
+                if (cs is CastState.Connected) {
+                    // The other player needs the current stream, and only one of them may play.
+                    cancelCountdown()
+                    playbackController.sendCommand(PlaybackCommand.Pause)
+                }
             }
+        }
+        // Stopped from the notification, or failed: the other player has nothing left to play.
+        viewModelScope.launch {
+            streamState.collect { if (it is StreamState.Error && isCasting()) castManager.disconnect() }
         }
         viewModelScope.launch {
             castManager.dlnaDiscovery.renderers.collect { renderers ->
@@ -182,6 +195,23 @@ class PlayerViewModel @Inject constructor(
     /** For errors of this player only; the engine may be busy with someone else's torrent. */
     private fun showError(message: String) {
         _uiState.update { it.copy(error = message) }
+    }
+
+    /** [queuedTitle] is only used for a title that was not opened in this app. */
+    private fun nowPlaying(queuedTitle: String): NowPlaying {
+        MovieCache.get(currentImdbId)?.let { return NowPlaying(it.title) }
+        ShowCache.get(currentImdbId)?.let { return episodeNowPlaying(it, currentSeason, currentEpisode) }
+        return queuedNowPlaying(queuedTitle, currentImdbId, currentSeason, currentEpisode)
+    }
+
+    private fun showLocalFileName(uri: android.net.Uri) {
+        _uiState.update { it.copy(nowPlaying = NowPlaying(uri.lastPathSegment?.substringAfterLast('/').orEmpty())) }
+        if (uri.scheme != "content") return
+        viewModelScope.launch {
+            val name = displayName(uri) ?: return@launch
+            // The queue may have moved on in the meantime.
+            _uiState.update { if (it.streamUrl == uri.toString()) it.copy(nowPlaying = NowPlaying(name)) else it }
+        }
     }
 
     private fun startStream() {
@@ -262,6 +292,7 @@ class PlayerViewModel @Inject constructor(
 
     fun playLocalFile(uriString: String) {
         _uiState.update { it.copy(streamUrl = uriString) }
+        showLocalFileName(android.net.Uri.parse(uriString))
     }
 
     private fun loadSubtitles() {
@@ -302,11 +333,15 @@ class PlayerViewModel @Inject constructor(
         _uiState.update { it.copy(showSubtitlePicker = !it.showSubtitlePicker) }
     }
 
-    fun toggleCastSheet() {
-        val opening = !_uiState.value.showCastSheet
-        _uiState.update { it.copy(showCastSheet = opening) }
-        if (opening) castManager.dlnaDiscovery.startDiscovery()
-        else castManager.dlnaDiscovery.stopDiscovery()
+    fun openCastSheet() {
+        _uiState.update { it.copy(showCastSheet = true) }
+        castManager.dlnaDiscovery.startDiscovery()
+    }
+
+    /** Not a toggle: the sheet also calls this after a choice, which has closed it already. */
+    fun closeCastSheet() {
+        _uiState.update { it.copy(showCastSheet = false) }
+        castManager.dlnaDiscovery.stopDiscovery()
     }
 
     /**
@@ -325,34 +360,40 @@ class PlayerViewModel @Inject constructor(
 
     fun castToChromecast() {
         val streamUrl = castableStreamUrl() ?: return
-        val title = MovieCache.get(currentImdbId)?.title
-            ?: ShowCache.get(currentImdbId)?.title
-            ?: currentImdbId
-        castManager.castToChromecast(streamUrl, title)
+        castManager.castToChromecast(streamUrl, castTitle())
         _uiState.update { it.copy(showCastSheet = false) }
     }
 
     fun castToExternalPlayer() {
         val streamUrl = castableStreamUrl() ?: return
-        castManager.castToExternalPlayer(streamUrl)
+        castManager.castToExternalPlayer(streamUrl, castTitle())
         _uiState.update { it.copy(showCastSheet = false) }
     }
 
     fun castToKodi(host: String, port: Int) {
         val streamUrl = castableStreamUrl() ?: return
         viewModelScope.launch { kodiPrefsStore.saveAddress(host, port) }
-        castManager.castToKodi(streamUrl, host, port)
+        castManager.castToKodi(streamUrl, castTitle(), host, port)
         _uiState.update { it.copy(showCastSheet = false) }
     }
 
     fun castToDlna(renderer: DlnaRenderer) {
         val streamUrl = castableStreamUrl() ?: return
-        castManager.castToDlna(streamUrl, renderer)
+        castManager.castToDlna(streamUrl, castTitle(), renderer)
         _uiState.update { it.copy(showCastSheet = false) }
     }
 
-    fun disconnectCast() {
+    private fun castTitle() = _uiState.value.nowPlaying.fullTitle
+
+    /** Read directly, not from the UI state, so it is never behind. */
+    fun isCasting(): Boolean = castManager.castState.value is CastState.Connected
+
+    fun dismissCastError() = castManager.dismissError()
+
+    /** Ends casting and carries on where this player was paused. */
+    fun playHere() {
         castManager.disconnect()
+        viewModelScope.launch { playbackController.sendCommand(PlaybackCommand.Play) }
     }
 
     fun stopStream() {
@@ -475,7 +516,7 @@ class PlayerViewModel @Inject constructor(
         torrentOwner = torrentSession.startStream(torrent, next.title)
         // Only now has the stream state left the previous item's Ready, so the UI can't load the
         // old file for the new key. The position would otherwise be saved for the new item.
-        _uiState.update { it.copy(itemKey = it.itemKey + 1, streamUrl = null, error = null) }
+        _uiState.update { it.copy(itemKey = it.itemKey + 1, streamUrl = null, error = null, nowPlaying = nowPlaying(next.title)) }
         playbackController.updatePosition(0L, 0L, false)
     }
 
