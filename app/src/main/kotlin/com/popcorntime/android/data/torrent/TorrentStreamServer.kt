@@ -2,6 +2,7 @@ package com.popcorntime.android.data.torrent
 
 import fi.iki.elonen.NanoHTTPD
 import timber.log.Timber
+import java.net.URLEncoder
 
 /**
  * Local HTTP server that serves a (potentially still-downloading) torrent file
@@ -28,6 +29,16 @@ class TorrentStreamServer : NanoHTTPD(STREAM_PORT) {
         }
         return localUrl()
     }
+
+    /**
+     * [streamUrl] with a file name made of [title], because players without other information
+     * show the end of the URL. The server ignores that part.
+     */
+    fun titledUrl(streamUrl: String, title: String): String =
+        "$streamUrl/${encodedFileName(title, source?.file?.extension.orEmpty())}"
+
+    /** MIME type of the current video. */
+    fun mimeType(): String = getMimeForFile(source?.file?.name.orEmpty())
 
     override fun stop() {
         source = null
@@ -73,4 +84,11 @@ class TorrentStreamServer : NanoHTTPD(STREAM_PORT) {
         name.endsWith(".webm", ignoreCase = true) -> "video/webm"
         else -> "video/*"
     }
+}
+
+internal fun encodedFileName(title: String, extension: String): String {
+    // A slash would end the file name even when encoded: players decode the URL first.
+    val name = title.replace('/', '-').replace('\\', '-').ifBlank { "video" }
+    val file = if (extension.isEmpty()) name else "$name.$extension"
+    return URLEncoder.encode(file, "UTF-8").replace("+", "%20")
 }

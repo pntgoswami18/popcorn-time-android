@@ -22,11 +22,11 @@ A native Android client for Popcorn Time — stream movies, TV series and anime 
 - Per-episode quality picker
 
 ### Player
-- Full-screen ExoPlayer with play/pause, seek bar, volume
+- Full-screen ExoPlayer with play/pause, seek bar, volume, and the title of what is playing; the screen stays on during playback
 - Subtitles via [OpenSubtitles REST API v3](https://opensubtitles.stoplight.io/docs/opensubtitles-api) — searchable CC picker in-player
 - Auto-mark watched on playback completion
 - Background torrent download with foreground service notification
-- **Cast to TV** — Chromecast (Google Cast SDK), Kodi JSON-RPC, DLNA renderers, or any external video player
+- **Cast to TV** — Chromecast (Google Cast SDK), Kodi JSON-RPC, DLNA renderers, or any external video player; the in-app player pauses and shows where the video is playing
 - **Resume playback** — position saved every 10 s, restored on next open (skips resume if under 30 s)
 - **Auto-play next episode** — 10-second countdown overlay; cancel at any time
 - **Picture-in-Picture** — enters PiP automatically on home button; full overlay suppressed in PiP

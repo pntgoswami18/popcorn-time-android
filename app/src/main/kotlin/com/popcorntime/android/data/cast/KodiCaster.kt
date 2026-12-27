@@ -6,8 +6,11 @@ import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
+import io.ktor.http.isSuccess
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import timber.log.Timber
 
 class KodiCaster(private val httpClient: HttpClient) {
@@ -34,6 +37,10 @@ class KodiCaster(private val httpClient: HttpClient) {
             }
             val text = response.bodyAsText()
             Timber.d("Kodi response: $text")
+            // Kodi answers 401 when it wants a password, and 200 with an error it could not play.
+            check(response.status.isSuccess()) { "Kodi: ${response.status}" }
+            val error = Json.parseToJsonElement(text).jsonObject["error"]
+            check(error == null) { "Kodi: ${error?.jsonObject?.get("message")?.jsonPrimitive?.content}" }
         }
     }
 }

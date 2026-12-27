@@ -3,6 +3,7 @@ package com.popcorntime.android.ui.player
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.util.TypedValue
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -22,8 +23,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -31,6 +35,7 @@ import android.content.Context
 import timber.log.Timber
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
@@ -52,7 +57,7 @@ import com.popcorntime.android.data.subtitles.SubtitleStyle
 import com.popcorntime.android.domain.model.CastState
 import com.popcorntime.android.domain.model.StreamState
 import com.popcorntime.android.ui.cast.CastBottomSheet
-import com.popcorntime.android.ui.cast.CastOverlay
+import com.popcorntime.android.ui.cast.PlayingOnScreen
 import kotlinx.coroutines.delay
 
 @OptIn(UnstableApi::class)
@@ -88,8 +93,10 @@ fun PlayerScreen(
 
     // Signal PiP visibility to MainActivity + detect PiP mode
     val mainActivity = context as? MainActivity
-    DisposableEffect(Unit) {
-        mainActivity?.setPlayerVisible(true)
+    val isCasting = uiState.castState is CastState.Connected
+    DisposableEffect(isCasting) {
+        // Picture-in-picture would only show a paused video.
+        mainActivity?.setPlayerVisible(!isCasting)
         onDispose { mainActivity?.setPlayerVisible(false) }
     }
 
@@ -112,6 +119,18 @@ fun PlayerScreen(
         }
     }
 
+    val controls = remember { PlayerControls() }
+    val isLoading = uiState.streamUrl == null && uiState.error == null &&
+        (streamState is StreamState.Idle || streamState is StreamState.Buffering)
+    KeepScreenOn(!isCasting && (controls.isPlaying || isLoading))
+
+    var showBrightnessDialog by remember { mutableStateOf(false) }
+    // The player's own controls set the pace; without them there is nothing to hide with.
+    val showControls = !isInPip && (
+        controls.areVisible || isCasting || showBrightnessDialog ||
+            uiState.showCastSheet || uiState.showSubtitlePicker
+        )
+
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
 
         // Not the localUri argument: the queue may have moved on from it to a torrent.
@@ -124,6 +143,9 @@ fun PlayerScreen(
                 subtitleStyle = subtitleStyle,
                 viewModel = viewModel,
                 playbackController = viewModel.playbackController,
+                nowPlaying = uiState.nowPlaying,
+                isCasting = isCasting,
+                controls = controls,
                 resizeMode = resizeMode,
             )
         } else if (uiState.error != null) {
@@ -141,9 +163,12 @@ fun PlayerScreen(
                         subtitleStyle = subtitleStyle,
                         viewModel = viewModel,
                         playbackController = viewModel.playbackController,
+                        nowPlaying = uiState.nowPlaying,
+                        isCasting = isCasting,
+                        controls = controls,
                         resizeMode = resizeMode,
                     )
-                    if (!isInPip) {
+                    if (showControls && !isCasting) {
                         StreamStatsOverlay(
                             dlSpeed = s.downloadSpeed,
                             ulSpeed = s.uploadSpeed,
@@ -156,12 +181,22 @@ fun PlayerScreen(
             }
         }
 
-        if (!isInPip) {
+        (uiState.castState as? CastState.Connected)?.let { casting ->
+            PlayingOnScreen(
+                target = casting.target,
+                title = uiState.nowPlaying.fullTitle,
+                onPlayHere = viewModel::playHere,
+            )
+        }
+
+        if (showControls) {
             // Top controls row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopStart)
+                    // Remote control keys: don't hide the button that is being used.
+                    .onPreviewKeyEvent { controls.keepVisible(); false }
                     .padding(8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
@@ -169,13 +204,30 @@ fun PlayerScreen(
                 IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                 }
+                Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                    Text(
+                        uiState.nowPlaying.title,
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    uiState.nowPlaying.subtitle?.let {
+                        Text(
+                            it,
+                            color = Color.White.copy(alpha = 0.7f),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 Row {
                     // Aspect ratio cycle
-                    IconButton(onClick = viewModel::cycleResizeMode) {
+                    IconButton(onClick = { controls.keepVisible(); viewModel.cycleResizeMode() }) {
                         Icon(Icons.Default.AspectRatio, contentDescription = "Aspect Ratio", tint = Color.White)
                     }
                     // Brightness
-                    var showBrightnessDialog by remember { mutableStateOf(false) }
                     IconButton(onClick = { showBrightnessDialog = true }) {
                         Icon(Icons.Default.BrightnessHigh, contentDescription = "Brightness", tint = Color.White)
                     }
@@ -201,8 +253,7 @@ fun PlayerScreen(
                         Icon(Icons.Default.Headset, contentDescription = "Audio Track", tint = Color.White)
                     }
                     // Cast
-                    val isCasting = uiState.castState is CastState.Connected
-                    IconButton(onClick = viewModel::toggleCastSheet) {
+                    IconButton(onClick = viewModel::openCastSheet) {
                         Icon(
                             imageVector = if (isCasting) Icons.Default.CastConnected else Icons.Default.Cast,
                             contentDescription = "Cast",
@@ -221,7 +272,9 @@ fun PlayerScreen(
                     }
                 }
             }
+        }
 
+        if (!isInPip) {
             // Subtitle picker
             if (uiState.showSubtitlePicker) {
                 SubtitlePicker(
@@ -241,18 +294,10 @@ fun PlayerScreen(
                     delay(5_000)
                     viewModel.dismissSubtitleError()
                 }
-                Surface(
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp),
-                    color = Color.Black.copy(alpha = 0.7f),
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text(
-                        stringResource(R.string.subtitle_load_failed),
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(12.dp),
-                    )
-                }
+                Message(
+                    stringResource(R.string.subtitle_load_failed),
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp),
+                )
             }
 
             // Cast bottom sheet
@@ -265,17 +310,18 @@ fun PlayerScreen(
                     onExternalPlayerClick = viewModel::castToExternalPlayer,
                     onKodiConnect = viewModel::castToKodi,
                     onDlnaSelect = viewModel::castToDlna,
-                    onDismiss = viewModel::toggleCastSheet,
+                    onDismiss = viewModel::closeCastSheet,
                 )
             }
 
-            // Cast overlay
-            val castState = uiState.castState
-            if (castState is CastState.Connected) {
-                CastOverlay(
-                    castState = castState,
-                    onDisconnect = viewModel::disconnectCast,
-                    modifier = Modifier.align(Alignment.BottomCenter),
+            (uiState.castState as? CastState.Error)?.let { error ->
+                LaunchedEffect(error) {
+                    delay(5_000)
+                    viewModel.dismissCastError()
+                }
+                Message(
+                    stringResource(R.string.cast_failed, error.message),
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp),
                 )
             }
 
@@ -311,6 +357,9 @@ private fun ExoPlayerView(
     subtitleStyle: SubtitleStyle?,
     viewModel: PlayerViewModel,
     playbackController: PlaybackController,
+    nowPlaying: NowPlaying,
+    isCasting: Boolean,
+    controls: PlayerControls,
     resizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT,
 ) {
     val context = LocalContext.current
@@ -325,6 +374,7 @@ private fun ExoPlayerView(
             // The torrent's own locks are released once it is fully downloaded.
             setWakeMode(C.WAKE_MODE_LOCAL)
             videoScalingMode = androidx.media3.common.C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+            if (viewModel.isCasting()) playWhenReady = false
         }
     }
 
@@ -365,12 +415,20 @@ private fun ExoPlayerView(
                     player.isPlaying,
                 )
                 playbackController.setPaused(!player.playWhenReady)
+                controls.isPlaying = player.playWhenReady &&
+                    (player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY)
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                // Resumed by a headset, the media session or the remote control API.
+                if (playWhenReady && viewModel.isCasting()) exoPlayer.pause()
             }
         }
         exoPlayer.addListener(listener)
         onDispose {
             exoPlayer.removeListener(listener)
             playbackController.setPaused(false)
+            controls.onPlayerGone()
         }
     }
 
@@ -383,7 +441,13 @@ private fun ExoPlayerView(
     // Rebuild media item when the item, stream or subtitle changes
     LaunchedEffect(itemKey, streamUrl, subtitleUrl) {
         val isLocalUri = streamUrl.startsWith("content://") || streamUrl.startsWith("file://")
-        val mediaItemBuilder = MediaItem.Builder().setUri(streamUrl)
+        val mediaItemBuilder = MediaItem.Builder().setUri(streamUrl).setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle(nowPlaying.title)
+                .setArtist(nowPlaying.subtitle)
+                .setSubtitle(nowPlaying.subtitle)
+                .build(),
+        )
         if (subtitleUrl != null && !isLocalUri) {
             val shown = subtitle.textTrack == TextTrackChoice.EXTERNAL
             val subtitleConfiguration = MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(subtitleUrl))
@@ -446,6 +510,7 @@ private fun ExoPlayerView(
     androidx.compose.ui.viewinterop.AndroidView(
         factory = { ctx ->
             PlayerView(ctx).apply {
+                controls.attach(this)
                 player = exoPlayer
                 // Added after the view's own listener, so this replaces the cues it has just set.
                 exoPlayer.addListener(object : Player.Listener {
@@ -470,10 +535,15 @@ private fun ExoPlayerView(
                     )
                 }
                 this.resizeMode = resizeMode
+                showController()
             }
         },
         update = { playerView ->
             playerView.resizeMode = resizeMode
+            if (playerView.useController == isCasting) {
+                playerView.useController = !isCasting
+                if (!isCasting) playerView.showController()
+            }
             playerView.subtitleView?.apply {
                 applyStyle(subtitleStyle)
                 if (subtitleStyle == null) {
@@ -487,6 +557,61 @@ private fun ExoPlayerView(
         },
         modifier = Modifier.fillMaxSize(),
     )
+}
+
+/** Keeps the app's own controls in step with those of [PlayerView]. */
+@OptIn(UnstableApi::class)
+private class PlayerControls {
+    var areVisible by mutableStateOf(true)
+        private set
+    /** Playing, or about to: also true while it waits for data. */
+    var isPlaying by mutableStateOf(false)
+    private var playerView: PlayerView? = null
+
+    fun attach(view: PlayerView) {
+        playerView = view
+        // Its animation hides the buttons two seconds before it reports them hidden.
+        view.setControllerAnimationEnabled(false)
+        view.setControllerVisibilityListener(
+            PlayerView.ControllerVisibilityListener { areVisible = it == View.VISIBLE },
+        )
+    }
+
+    /** Restarts the time after which the controls hide. */
+    fun keepVisible() {
+        playerView?.takeIf { it.useController }?.showController()
+    }
+
+    fun onPlayerGone() {
+        playerView = null
+        isPlaying = false
+        areVisible = true
+    }
+}
+
+@Composable
+private fun KeepScreenOn(enabled: Boolean) {
+    val view = LocalView.current
+    DisposableEffect(view, enabled) {
+        view.keepScreenOn = enabled
+        onDispose { view.keepScreenOn = false }
+    }
+}
+
+@Composable
+private fun Message(text: String, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        color = Color.Black.copy(alpha = 0.7f),
+        shape = RoundedCornerShape(8.dp),
+    ) {
+        Text(
+            text,
+            color = Color.White,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(12.dp),
+        )
+    }
 }
 
 @Composable

@@ -10,6 +10,7 @@ import com.popcorntime.android.data.cast.DlnaCaster
 import com.popcorntime.android.data.cast.DlnaDiscovery
 import com.popcorntime.android.data.cast.KodiCaster
 import com.popcorntime.android.data.cast.KodiPrefsStore
+import com.popcorntime.android.data.torrent.TorrentStreamServer
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -57,5 +58,7 @@ object CastModule {
         dlnaCaster: DlnaCaster,
         dlnaDiscovery: DlnaDiscovery,
         chromeCaster: ChromecastCaster,
-    ): CastManager = CastManager(context, kodiCaster, dlnaCaster, dlnaDiscovery, chromeCaster)
+        streamServer: TorrentStreamServer,
+    ): CastManager =
+        CastManager(context, kodiCaster, dlnaCaster, dlnaDiscovery, chromeCaster, streamServer)
 }
