@@ -195,6 +195,7 @@ class PlayerViewModel @Inject constructor(
             seeds = episodeTorrent.seeds,
             peers = episodeTorrent.peers,
             hash = "",
+            file = episodeTorrent.file,
         )
         context.startForegroundService(Intent(context, TorrentService::class.java))
         torrentEngine.startStream(torrent)

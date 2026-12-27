@@ -31,4 +31,6 @@ data class Torrent(
     val peers: Int,
     val hash: String,
     val source: TorrentSource = TorrentSource.YTS,
+    /** File to play when the torrent holds several videos; blank for the largest. */
+    val file: String = "",
 )

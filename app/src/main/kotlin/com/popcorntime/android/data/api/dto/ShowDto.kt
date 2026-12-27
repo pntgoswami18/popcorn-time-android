@@ -59,4 +59,6 @@ data class EpisodeTorrentDto(
     val peers: Int = 0,
     val seeds: Int = 0,
     val url: String = "",
+    /** Set on season packs: this episode's file within the torrent. */
+    val file: String = "",
 )

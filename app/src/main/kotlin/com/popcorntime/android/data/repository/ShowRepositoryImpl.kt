@@ -3,12 +3,14 @@ package com.popcorntime.android.data.repository
 import com.popcorntime.android.data.api.JackettApiService
 import com.popcorntime.android.data.api.NyaaApiService
 import com.popcorntime.android.data.api.ShowApiService
-import com.popcorntime.android.data.api.ShowDetailResult
 import com.popcorntime.android.data.api.dto.EztvTorrentDto
+import com.popcorntime.android.data.api.dto.JackettResultDto
 import com.popcorntime.android.data.api.dto.TvMazeEpisodeDto
+import com.popcorntime.android.data.api.dto.TvMazeShowDto
 import com.popcorntime.android.data.api.toDetailDomain
 import com.popcorntime.android.data.api.toEpisodeTorrent
 import com.popcorntime.android.data.api.toSummaryDomain
+import com.popcorntime.android.data.api.toTorrentIndex
 import com.popcorntime.android.data.db.dao.BookmarkedDao
 import com.popcorntime.android.data.db.dao.WatchedDao
 import com.popcorntime.android.data.db.entity.BookmarkedEntity
@@ -19,13 +21,12 @@ import com.popcorntime.android.domain.model.Episode
 import com.popcorntime.android.domain.model.EpisodeTorrent
 import com.popcorntime.android.domain.model.Show
 import com.popcorntime.android.domain.model.ShowFilter
+import com.popcorntime.android.domain.model.SourceStatus
 import com.popcorntime.android.domain.model.TorrentSource
 import com.popcorntime.android.domain.repository.ShowRepository
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.withTimeout
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -40,6 +41,15 @@ class ShowRepositoryImpl @Inject constructor(
     private val nyaaApi: NyaaApiService,
 ) : ShowRepository {
 
+    private companion object {
+        const val SERVERS_TIMEOUT_MS = 24_000L  // enough to get past two dead mirrors
+        const val EZTV_TIMEOUT_MS = 15_000L
+        const val NYAA_TIMEOUT_MS = 20_000L
+        const val JACKETT_TIMEOUT_MS = 15_000L
+        /** How long to wait for the other sources once one has delivered torrents. */
+        const val SLOW_SOURCE_GRACE_MS = 3_000L
+    }
+
     override suspend fun getShows(filter: ShowFilter): Result<List<Show>> {
         return try {
             val isAnime = filter.type == ContentType.ANIME
@@ -53,80 +63,8 @@ class ShowRepositoryImpl @Inject constructor(
 
     override suspend fun getShowDetail(imdbId: String, type: ContentType): Result<Show> {
         return try {
-            val result = api.getShowDetail(imdbId)
-            if (sourcePrefs.getShowSource() == TorrentSource.JACKETT) {
-                val baseUrl = sourcePrefs.getJackettUrl()
-                val apiKey = sourcePrefs.getJackettApiKey()
-                if (baseUrl.isNotBlank() && apiKey.isNotBlank()) {
-                    val jackettResults = try {
-                        withTimeout(15_000L) {
-                            jackettApi.searchShows(
-                                query = result.show.name,
-                                season = null,
-                                episode = null,
-                                apiKey = apiKey,
-                                baseUrl = baseUrl,
-                            )
-                        }
-                    } catch (e: TimeoutCancellationException) {
-                        Timber.w("ShowRepositoryImpl: Jackett show search timed out, falling back to EZTV")
-                        emptyList()
-                    }
-                    if (jackettResults.isNotEmpty()) {
-                        val sePattern = Regex("S(\\d{2})E(\\d{2})", RegexOption.IGNORE_CASE)
-                        val jackettIndex = mutableMapOf<Int, MutableMap<Int, MutableMap<String, EpisodeTorrent>>>()
-                        for (dto in jackettResults) {
-                            val match = sePattern.find(dto.title) ?: continue
-                            val season = match.groupValues[1].toIntOrNull() ?: continue
-                            val episode = match.groupValues[2].toIntOrNull() ?: continue
-                            val quality = dto.title.lowercase().let { t ->
-                                when {
-                                    "2160p" in t || "4k" in t || "uhd" in t -> "2160p"
-                                    "1080p" in t -> "1080p"
-                                    "720p" in t -> "720p"
-                                    "480p" in t -> "480p"
-                                    else -> "720p"
-                                }
-                            }
-                            val ep = dto.toEpisodeTorrent()
-                            val byQuality = jackettIndex.getOrPut(season) { mutableMapOf() }.getOrPut(episode) { mutableMapOf() }
-                            val existing = byQuality[quality]
-                            if (existing == null || ep.seeds > existing.seeds) {
-                                byQuality[quality] = ep
-                            }
-                        }
-                        // For non-anime shows, Jackett is sufficient; return early.
-                        if (type != ContentType.ANIME) {
-                            return Result.success(result.toDomain(jackettIndex))
-                        }
-                        // For anime, also run Nyaa and merge (Jackett may miss fansubs).
-                        val nyaaIndex = try {
-                            withTimeout(20_000L) { nyaaApi.fetchTorrentIndex(result.show.name) }
-                        } catch (e: TimeoutCancellationException) {
-                            Timber.w("ShowRepositoryImpl: Nyaa fetch timed out for ${result.show.name}")
-                            emptyMap()
-                        }
-                        val merged = if (nyaaIndex.isNotEmpty()) mergeTorrentIndexes(jackettIndex, nyaaIndex) else jackettIndex
-                        return Result.success(result.toDomain(merged))
-                    }
-                }
-            }
-            // For anime, supplement EZTV (which has poor anime coverage) with Nyaa.
-            if (type == ContentType.ANIME) {
-                val nyaaIndex = try {
-                    withTimeout(20_000L) { nyaaApi.fetchTorrentIndex(result.show.name) }
-                } catch (e: TimeoutCancellationException) {
-                    Timber.w("ShowRepositoryImpl: Nyaa fetch timed out for ${result.show.name}")
-                    emptyMap()
-                }
-                if (nyaaIndex.isNotEmpty()) {
-                    // Merge Nyaa on top of EZTV: prefer whichever has more seeds per slot.
-                    val eztvIndex = buildTorrentIndex(result.eztvTorrents)
-                    val merged = mergeTorrentIndexes(eztvIndex, nyaaIndex)
-                    return Result.success(result.toDomain(merged))
-                }
-            }
-            Result.success(result.toDomain())
+            val show = api.getShowDetail(imdbId)
+            Result.success(show.toDomain(findShowTorrents(show, show.externals?.imdb ?: imdbId, type)))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -135,12 +73,79 @@ class ShowRepositoryImpl @Inject constructor(
             // which carries episodes with embedded torrents (no thumbnails).
             Timber.w(e, "ShowRepositoryImpl: TVMaze detail failed for $imdbId, trying popcorn mirrors")
             try {
-                Result.success(api.getButterShowDetail(imdbId).toDetailDomain(type == ContentType.ANIME))
+                val show = api.getButterShowDetail(imdbId) ?: throw NoSuchElementException("Show not found")
+                Result.success(show.toDetailDomain(type == ContentType.ANIME))
             } catch (e2: CancellationException) {
                 throw e2
             } catch (e2: Exception) {
                 Result.failure(e2)
             }
+        }
+    }
+
+    private suspend fun findShowTorrents(show: TvMazeShowDto, imdbId: String, type: ContentType): FoundTorrents {
+        // Nyaa covers anime fansubs that the other sources lack.
+        val nyaa = if (type == ContentType.ANIME) nyaaLookup(show.name) else null
+
+        // Jackett, when it has results, replaces the built-in sources.
+        val jackett = jackettLookup(show.name)
+        if (jackett != null) {
+            jackett.run()
+            if (jackett.index.isNotEmpty()) {
+                val anime = findTorrents(listOfNotNull(nyaa), NYAA_TIMEOUT_MS)
+                return FoundTorrents(
+                    index = mergeTorrentIndexes(jackett.index, anime.index),
+                    status = if (anime.status == SourceStatus.LOADED) SourceStatus.LOADED else SourceStatus.PARTIAL,
+                )
+            }
+        }
+
+        val found = findTorrents(
+            listOfNotNull(serverLookup(imdbId), eztvLookup(imdbId), nyaa),
+            SLOW_SOURCE_GRACE_MS,
+        )
+        val isJackettMissing = jackett != null && jackett.isFailed
+        return if (isJackettMissing && found.status == SourceStatus.LOADED) {
+            found.copy(status = SourceStatus.PARTIAL)
+        } else {
+            found
+        }
+    }
+
+    private fun serverLookup(imdbId: String) = imdbId.takeIf { it.startsWith("tt") }?.let {
+        TorrentLookup("show servers", SERVERS_TIMEOUT_MS) { found ->
+            found(api.getButterShowDetail(imdbId)?.toTorrentIndex().orEmpty())
+        }
+    }
+
+    private fun eztvLookup(imdbId: String) = imdbId.takeIf { it.startsWith("tt") }?.let {
+        TorrentLookup("EZTV", EZTV_TIMEOUT_MS) { found ->
+            api.fetchEztvTorrents(imdbId) { page -> found(buildTorrentIndex(page)) }
+        }
+    }
+
+    private fun nyaaLookup(title: String) = TorrentLookup("Nyaa", NYAA_TIMEOUT_MS) { found ->
+        found(nyaaApi.fetchTorrentIndex(title))
+    }
+
+    /** Null unless Jackett is the chosen show source and is set up. */
+    private suspend fun jackettLookup(title: String): TorrentLookup? {
+        if (sourcePrefs.getShowSource() != TorrentSource.JACKETT) return null
+        val baseUrl = sourcePrefs.getJackettUrl()
+        val apiKey = sourcePrefs.getJackettApiKey()
+        if (baseUrl.isBlank() || apiKey.isBlank()) return null
+        return TorrentLookup("Jackett", JACKETT_TIMEOUT_MS) { found ->
+            found(
+                buildJackettIndex(
+                    jackettApi.searchShows(
+                        query = title,
+                        season = null,
+                        episode = null,
+                        apiKey = apiKey,
+                        baseUrl = baseUrl,
+                    )
+                )
+            )
         }
     }
 
@@ -163,19 +168,14 @@ class ShowRepositoryImpl @Inject constructor(
 
 // ── Mappers ───────────────────────────────────────────────────────────────────
 
-/** Full detail mapping including EZTV episode torrents (or a pre-built index from Jackett). */
-private fun ShowDetailResult.toDomain(
-    overrideTorrentIndex: Map<Int, Map<Int, Map<String, EpisodeTorrent>>>? = null,
-): Show {
-    val tvMazeShow = show
+/** Full detail mapping: TVMaze metadata with the torrents found for its episodes. */
+private fun TvMazeShowDto.toDomain(torrents: FoundTorrents): Show {
+    val tvMazeShow = this
     val imdbId = tvMazeShow.externals?.imdb ?: "tvmaze:${tvMazeShow.id}"
-
-    // season → episode → quality → best-seed EztvTorrentDto
-    val torrentIndex = overrideTorrentIndex ?: buildTorrentIndex(eztvTorrents)
 
     val episodes = tvMazeShow.embedded?.episodes.orEmpty()
         .filter { it.number != null }           // skip unnumbered specials
-        .map { ep -> ep.toDomain(torrentIndex) }
+        .map { ep -> ep.toDomain(torrents.index) }
 
     return Show(
         imdbId     = imdbId,
@@ -197,11 +197,12 @@ private fun ShowDetailResult.toDomain(
         backdropUrl = tvMazeShow.image?.original ?: "",
         bannerUrl  = tvMazeShow.image?.medium ?: "",
         episodes   = episodes,
+        sourceStatus = torrents.status,
     )
 }
 
 private fun TvMazeEpisodeDto.toDomain(
-    torrentIndex: Map<Int, Map<Int, Map<String, EpisodeTorrent>>>,
+    torrentIndex: TorrentIndex,
 ): Episode {
     val epNum = number ?: 0
     val epTorrents = torrentIndex[season]?.get(epNum) ?: emptyMap()
@@ -223,7 +224,7 @@ private fun TvMazeEpisodeDto.toDomain(
  */
 private fun buildTorrentIndex(
     eztvTorrents: List<EztvTorrentDto>,
-): Map<Int, Map<Int, Map<String, EpisodeTorrent>>> {
+): TorrentIndex {
     // Accumulate best torrent per (season, episode, quality)
     val best = mutableMapOf<Triple<Int, Int, String>, EztvTorrentDto>()
 
@@ -251,33 +252,21 @@ private fun buildTorrentIndex(
     return result
 }
 
-/**
- * Merges two torrent indexes, keeping the higher-seeded entry per
- * (season, episode, quality) slot.
- */
-private fun mergeTorrentIndexes(
-    base: Map<Int, Map<Int, Map<String, EpisodeTorrent>>>,
-    overlay: Map<Int, Map<Int, Map<String, EpisodeTorrent>>>,
-): Map<Int, Map<Int, Map<String, EpisodeTorrent>>> {
-    val result = mutableMapOf<Int, MutableMap<Int, MutableMap<String, EpisodeTorrent>>>()
-    for ((season, byEp) in base) {
-        for ((ep, byQ) in byEp) {
-            for ((q, t) in byQ) {
-                result.getOrPut(season) { mutableMapOf() }.getOrPut(ep) { mutableMapOf() }[q] = t
-            }
-        }
+/** Same index from Jackett results; season packs and unnumbered releases are skipped. */
+private fun buildJackettIndex(results: List<JackettResultDto>): TorrentIndex {
+    val sePattern = Regex("S(\\d{2})E(\\d{2})", RegexOption.IGNORE_CASE)
+    val index = mutableMapOf<Int, MutableMap<Int, MutableMap<String, EpisodeTorrent>>>()
+    for (dto in results) {
+        val match = sePattern.find(dto.title) ?: continue
+        val season = match.groupValues[1].toIntOrNull() ?: continue
+        val episode = match.groupValues[2].toIntOrNull() ?: continue
+        val quality = dto.title.detectQuality()
+        val torrent = dto.toEpisodeTorrent()
+        val byQuality = index.getOrPut(season) { mutableMapOf() }.getOrPut(episode) { mutableMapOf() }
+        val existing = byQuality[quality]
+        if (existing == null || torrent.seeds > existing.seeds) byQuality[quality] = torrent
     }
-    for ((season, byEp) in overlay) {
-        for ((ep, byQ) in byEp) {
-            for ((q, t) in byQ) {
-                val existing = result.getOrPut(season) { mutableMapOf() }.getOrPut(ep) { mutableMapOf() }[q]
-                if (existing == null || t.seeds > existing.seeds) {
-                    result.getOrPut(season) { mutableMapOf() }.getOrPut(ep) { mutableMapOf() }[q] = t
-                }
-            }
-        }
-    }
-    return result
+    return index
 }
 
 // ── String utilities ──────────────────────────────────────────────────────────
@@ -288,7 +277,7 @@ private fun String.stripHtml(): String =
 private fun String.slugify(): String =
     lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
 
-/** Infer video quality from an EZTV filename. Matches Nyaa/Jackett quality keys. */
+/** Infer video quality from an EZTV filename or Jackett title. Matches Nyaa's quality keys. */
 private fun String.detectQuality(): String {
     val fn = this.lowercase()
     return when {

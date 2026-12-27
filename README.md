@@ -17,7 +17,7 @@ A native Android client for Popcorn Time — stream movies, TV series and anime 
 - Stream via BitTorrent — playback starts at 0.5% buffer, no full download required
 
 ### TV Series & Anime
-- Browse series and anime via the TVMaze API (show/episode metadata) + EZTV (torrent magnets)
+- Browse series and anime via the TVMaze API (show/episode metadata) + the popcorn show servers and EZTV (torrent magnets)
 - Season/episode navigation with air dates and overviews
 - Per-episode quality picker
 
@@ -187,7 +187,7 @@ https://yts.bz/
 
 ### TV Series & Anime
 - **TVMaze** (`https://api.tvmaze.com`) — free, no auth required; show and episode metadata including air dates, descriptions and artwork
-- **EZTV** (`https://eztv.re/api`) — episode torrent magnet links indexed by IMDB ID; up to 300 torrents fetched per show
+- **EZTV** (`https://eztv.re/api`) — episode torrent magnet links indexed by IMDB ID; up to 300 torrents fetched per show, merged with those from the show servers (configurable under Mirror servers), so either can be down
 
 > The original Butter/api-fetch.sh servers (`tv-v2.api-fetch.sh`, `shows.api-fetch.website`) went offline in 2025 and have been fully replaced by the above.
 
@@ -198,8 +198,8 @@ https://yts.bz/
 
 ### Additional Torrent Sources (Jackett / Prowlarr)
 - Configure a self-hosted [Jackett](https://github.com/Jackett/Jackett) or [Prowlarr](https://github.com/Prowlarr/Prowlarr) instance under **Library → Source icon**
-- When configured, movies use Jackett indexers (category 2000) and shows use TV indexers (category 5000) instead of YTS/EZTV
-- Falls back to YTS / EZTV automatically if Jackett returns no results or times out
+- When configured, movies use Jackett indexers (category 2000) and shows use TV indexers (category 5000) instead of YTS/EZTV and the show servers
+- Falls back to those sources automatically if Jackett returns no results or times out
 
 ---
 

@@ -71,10 +71,17 @@ class DownloadManager @Inject constructor(
      * engine has a single slot, so a second concurrent download would preempt (and
      * corrupt the bookkeeping of) the first.
      *
+     * @param file the file to download when the torrent is a season pack; blank for the largest.
      * @return false if another download is already in progress (nothing was started);
      *   the caller should surface this to the user.
      */
-    fun startDownload(imdbId: String, title: String, magnetUrl: String, quality: String = ""): Boolean {
+    fun startDownload(
+        imdbId: String,
+        title: String,
+        magnetUrl: String,
+        quality: String = "",
+        file: String = "",
+    ): Boolean {
         // Claim the single download slot synchronously so two rapid calls can't both start.
         synchronized(inFlightIds) {
             if (inFlightIds.isNotEmpty()) return false // a download is already in progress
@@ -119,6 +126,7 @@ class DownloadManager @Inject constructor(
                     seeds = 0,
                     peers = 0,
                     hash = "",
+                    file = file,
                 )
                 // Mark that the engine is (about to be) running THIS download, then
                 // re-check cancellation one last time: if cancel fired in between, abort

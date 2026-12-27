@@ -22,7 +22,18 @@ data class Show(
     val episodes: List<Episode>,
     val isWatched: Boolean = false,
     val isBookmarked: Boolean = false,
+    val sourceStatus: SourceStatus = SourceStatus.LOADED,
 )
+
+/** Whether the places that list a show's torrents could be asked. */
+enum class SourceStatus {
+    /** All answered: an episode without torrents has none. */
+    LOADED,
+    /** Some answered: an episode without torrents may still have some. */
+    PARTIAL,
+    /** None answered. */
+    FAILED,
+}
 
 data class Episode(
     val tvdbId: Int,
@@ -40,6 +51,8 @@ data class EpisodeTorrent(
     val seeds: Int,
     val peers: Int,
     val provider: String,
+    /** The episode's file when [url] is a season pack, otherwise blank. */
+    val file: String = "",
 )
 
 /** Groups episodes into seasons for the UI. */

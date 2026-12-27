@@ -12,9 +12,12 @@ import io.ktor.client.call.body
 import io.ktor.client.plugins.expectSuccess
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.isSuccess
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import timber.log.Timber
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -28,10 +31,11 @@ import javax.inject.Singleton
  *  - GET {base}shows/{page}?sort=..&order=-1&limit=50[&genre=..][&keywords=..][&anime=1]
  *    → JSON array of show summaries (~50/page, [] = end)
  *  - GET {base}show/{imdbId} → full show incl. episodes with embedded torrents
- *    (used as the detail fallback when TVMaze doesn't know the show)
+ *    (also the detail fallback when TVMaze doesn't know the show)
  *
- * **Detail** stays on TVMaze + EZTV: TVMaze has richer episode metadata
- * (thumbnails, airstamps) and EZTV/Nyaa/Jackett supply fresher torrents.
+ * **Detail** takes its metadata from TVMaze, which has richer episode data (thumbnails,
+ * airstamps). Torrents come from the mirrors' own show detail and from EZTV, so that
+ * episodes keep their sources when either is unreachable.
  *
  *  - **TVMaze** (https://api.tvmaze.com) — show/episode metadata, free, no auth.
  *  - **EZTV** (https://eztv.re/api) — episode torrent magnet links indexed by IMDB ID.
@@ -48,6 +52,8 @@ class ShowApiService @Inject constructor(
         private const val EZTV_PAGE_LIMIT = 100
         private const val EZTV_MAX_PAGES  = 3  // up to 300 torrents per show
         private const val PAGE_SIZE = 50
+        /** Without it, one mirror that never answers would use up the whole lookup. */
+        private const val DETAIL_SERVER_TIMEOUT_MS = 8_000L
 
         /**
          * Maps a UI sort value to a Butter shows sort. Mirrors popcorn-desktop's
@@ -108,24 +114,44 @@ class ShowApiService @Inject constructor(
 
     /**
      * Full show detail (episodes + embedded torrents) from the popcorn-ru
-     * mirrors — the fallback source when TVMaze doesn't know the show.
+     * mirrors, or null if they don't have the show.
      */
-    suspend fun getButterShowDetail(imdbId: String): ShowDto = rotation().withRotation { base ->
-        client.get("${base}show/$imdbId") {
-            expectSuccess = true
-        }.body()
-    }
+    suspend fun getButterShowDetail(imdbId: String): ShowDto? = rotation().withRotation { base ->
+        withTimeoutOrNull(DETAIL_SERVER_TIMEOUT_MS) {
+            val response = client.get("${base}show/$imdbId")
+            when {
+                // The mirrors share one catalogue, so this answer needs no second opinion.
+                response.status == HttpStatusCode.NotFound -> ServerAnswer(null)
+                response.status.isSuccess() -> ServerAnswer(response.body())
+                else -> throw IOException("$base answered ${response.status}")
+            }
+        } ?: throw IOException("$base timed out")
+    }.show
+
+    private class ServerAnswer(val show: ShowDto?)
 
     // ── Detail (TVMaze + EZTV) ────────────────────────────────────────────────
 
+    /** The full show record from TVMaze, with episodes embedded. */
+    suspend fun getShowDetail(imdbId: String): TvMazeShowDto = lookupShow(imdbId)
+
     /**
-     * Returns the full show record (with episodes embedded) from TVMaze, plus
-     * a flat list of EZTV torrents for that show's IMDB ID.
+     * Passes a show's EZTV torrents to [onPage] page by page, as later pages may fail.
+     * Throws if EZTV can't be reached.
      */
-    suspend fun getShowDetail(imdbId: String): ShowDetailResult {
-        val show = lookupShow(imdbId)
-        val eztvTorrents = fetchEztvTorrents(show.externals?.imdb ?: imdbId)
-        return ShowDetailResult(show, eztvTorrents)
+    suspend fun fetchEztvTorrents(imdbId: String, onPage: (List<EztvTorrentDto>) -> Unit) {
+        // EZTV expects a numeric IMDB ID without leading zeros
+        val numericId = imdbId.removePrefix("tt").trimStart('0').ifBlank { "0" }
+        for (page in 1..EZTV_MAX_PAGES) {
+            val torrents = client.get("$EZTV/api/get-torrents") {
+                expectSuccess = true
+                parameter("imdb_id", numericId)
+                parameter("limit",   EZTV_PAGE_LIMIT)
+                parameter("page",    page)
+            }.body<EztvResponse>().torrents
+            onPage(torrents)
+            if (torrents.size < EZTV_PAGE_LIMIT) break
+        }
     }
 
     // ── Private helpers ───────────────────────────────────────────────────────
@@ -143,32 +169,4 @@ class ShowApiService @Inject constructor(
             parameter("embed", "episodes")
         }.body()
     }
-
-    private suspend fun fetchEztvTorrents(imdbId: String): List<EztvTorrentDto> {
-        if (!imdbId.startsWith("tt")) return emptyList()
-        // EZTV expects a numeric IMDB ID without leading zeros
-        val numericId = imdbId.removePrefix("tt").trimStart('0').ifBlank { "0" }
-        val all = mutableListOf<EztvTorrentDto>()
-        try {
-            for (page in 1..EZTV_MAX_PAGES) {
-                val resp = client.get("$EZTV/api/get-torrents") {
-                    parameter("imdb_id", numericId)
-                    parameter("limit",   EZTV_PAGE_LIMIT)
-                    parameter("page",    page)
-                }.body<EztvResponse>()
-                all += resp.torrents
-                if (resp.torrents.size < EZTV_PAGE_LIMIT) break
-            }
-        } catch (e: Exception) {
-            Timber.w(e, "ShowApiService: EZTV fetch failed for $imdbId")
-        }
-        return all
-    }
 }
-
-// ── Return type ───────────────────────────────────────────────────────────────
-
-data class ShowDetailResult(
-    val show: TvMazeShowDto,
-    val eztvTorrents: List<EztvTorrentDto>,
-)
